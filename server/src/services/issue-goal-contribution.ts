@@ -1,7 +1,7 @@
 // AgentDash: one task-to-goal projection; review and business measurements keep their existing authority.
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
-import { activityLog, documentRevisions, documents, goals, heartbeatRuns, issueDocuments, issues, issueWorkProducts, projects, type Db } from "@paperclipai/db";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import { activityLog, documentRevisions, documents, goals, issueDocuments, issues, issueWorkProducts, projects, type Db } from "@paperclipai/db";
 import { definitionOfDoneSchema, issueGoalContributionSchema, type GoalContributionRollup, type IssueGoalContributionContext } from "@paperclipai/shared";
 import { notFound, unprocessable } from "../errors.js";
 import { agentAccountabilityService } from "./agent-accountability.js";
@@ -11,6 +11,7 @@ import { isSyntheticUser } from "./evaluation/scoring/independence.js";
 
 type GoalNode = { id: string; companyId: string; parentId: string | null; title: string; level: string; status: string; metricDefinition?: Record<string, unknown> | null };
 type Evidence = IssueGoalContributionContext["completion"]["evidence"][number];
+type ContributionIssue = Pick<typeof issues.$inferSelect, "id" | "goalContribution" | "goalId" | "projectId" | "definitionOfDone" | "status" | "executionState" | "executionPolicy">;
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 
 export function contributionGoalPath(companyId: string, goalId: string | null, rows: GoalNode[]) {
@@ -73,7 +74,33 @@ export function goalContributionCriteriaDigest(dod: unknown): string | null {
 }
 
 export function issueGoalContributionService(db: Db) {
-  async function context(companyId: string, issue: typeof issues.$inferSelect, goalRows: GoalNode[], projectGoalId: string | null, defaultGoalId: string | null): Promise<IssueGoalContributionContext> {
+  async function loadProof(companyId: string, issueIds: string[]) {
+    const [products, heads, audit, boundaries] = await Promise.all([
+      db.select().from(issueWorkProducts).where(and(eq(issueWorkProducts.companyId, companyId), inArray(issueWorkProducts.issueId, issueIds), inArray(issueWorkProducts.status, ["ready_for_review", "approved", "changes_requested"]))),
+      db.select({ issueId: issueDocuments.issueId, key: issueDocuments.key, doc: documents, revision: documentRevisions })
+        .from(issueDocuments).innerJoin(documents, eq(documents.id, issueDocuments.documentId))
+        .innerJoin(issueWorkProducts, and(eq(issueWorkProducts.companyId, companyId), eq(issueWorkProducts.issueId, issueDocuments.issueId),
+          eq(issueWorkProducts.type, "document"), inArray(issueWorkProducts.status, ["ready_for_review", "approved", "changes_requested"]),
+          sql`${issueWorkProducts.metadata} ->> 'documentKey' = ${issueDocuments.key}`))
+        .leftJoin(documentRevisions, and(eq(documentRevisions.companyId, companyId), eq(documentRevisions.documentId, documents.id), eq(documentRevisions.id, documents.latestRevisionId)))
+        .where(and(eq(issueDocuments.companyId, companyId), eq(documents.companyId, companyId), inArray(issueDocuments.issueId, issueIds))),
+      db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.entityType, "issue"), inArray(activityLog.entityId, issueIds), inArray(activityLog.action, ["issue.completion_accepted", "issue.assistant_reviewed"]))),
+      db.select({ issueId: activityLog.entityId, at: sql<string>`extract(epoch from max(${activityLog.createdAt})) * 1000` }).from(activityLog)
+        .where(and(eq(activityLog.companyId, companyId), eq(activityLog.entityType, "issue"), inArray(activityLog.entityId, issueIds),
+          or(eq(activityLog.action, "dod_set"), and(eq(activityLog.action, "issue.updated"),
+            sql`${activityLog.details} -> '_previous' ->> 'status' = 'done'`,
+            sql`${activityLog.details} ->> 'status' IS DISTINCT FROM 'done'`)))).groupBy(activityLog.entityId),
+    ]);
+    const docRows = [...new Map(heads.map(h => [h.issueId + "\u0000" + h.key, h])).values()];
+    const revisions = docRows.flatMap(h => h.revision ? [{ issueId: h.issueId, id: h.revision.id, revisionNumber: h.revision.revisionNumber,
+      body: h.revision.body, agentId: h.revision.createdByAgentId, userId: h.revision.createdByUserId, documentId: h.revision.documentId }] : []);
+    const agents = [...new Set(revisions.map(r => r.agentId).filter((id): id is string => !!id))];
+    const accountable = await agentAccountabilityService(db).resolveForAgents(companyId, agents);
+    return { products, docRows, revisions, audit, accountability: new Map([...accountable].map(([id, value]) => [id, value.userId])),
+      invalidatedAt: new Map(boundaries.map(b => [b.issueId, Number(b.at)])) };
+  }
+  type ProofData = Awaited<ReturnType<typeof loadProof>>;
+  async function context(companyId: string, issue: ContributionIssue, goalRows: GoalNode[], projectGoalId: string | null, defaultGoalId: string | null, loaded?: ProofData): Promise<IssueGoalContributionContext> {
     const parsed = issueGoalContributionSchema.safeParse(issue.goalContribution);
     const intent = parsed.success ? parsed.data : null;
     const goalId = resolveIssueGoalId({ projectId: issue.projectId, goalId: issue.goalId, projectGoalId, defaultGoalId, goalContribution: intent });
@@ -81,37 +108,47 @@ export function issueGoalContributionService(db: Db) {
     const dod = definitionOfDoneSchema.safeParse(issue.definitionOfDone);
     const criteria = dod.success ? dod.data.criteria : [];
     const criteriaDigest = goalContributionCriteriaDigest(issue.definitionOfDone);
-    const [products, docRows, revisions, runs, audit] = await Promise.all([
-      db.select().from(issueWorkProducts).where(and(eq(issueWorkProducts.companyId, companyId), eq(issueWorkProducts.issueId, issue.id))),
-      db.select({ key: issueDocuments.key, doc: documents }).from(issueDocuments).innerJoin(documents, eq(documents.id, issueDocuments.documentId))
-        .where(and(eq(issueDocuments.companyId, companyId), eq(documents.companyId, companyId), eq(issueDocuments.issueId, issue.id))),
-      db.select({ id: documentRevisions.id, revisionNumber: documentRevisions.revisionNumber, body: documentRevisions.body, agentId: documentRevisions.createdByAgentId, userId: documentRevisions.createdByUserId, documentId: documentRevisions.documentId }).from(documentRevisions)
-        .innerJoin(issueDocuments, eq(issueDocuments.documentId, documentRevisions.documentId))
-        .where(and(eq(documentRevisions.companyId, companyId), eq(issueDocuments.companyId, companyId), eq(issueDocuments.issueId, issue.id))),
-      db.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), inArray(heartbeatRuns.id, db.select({ id: issueWorkProducts.createdByRunId }).from(issueWorkProducts).where(and(eq(issueWorkProducts.companyId, companyId), eq(issueWorkProducts.issueId, issue.id)))))),
-      db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.entityType, "issue"), eq(activityLog.entityId, issue.id), inArray(activityLog.action, ["issue.work_product_updated", "dod_set", "issue.updated", "issue.assistant_reviewed"]))),
-    ]);
-    const allAuthorAgentIds = [...new Set([...revisions.map(r => r.agentId), ...runs.map(r => r.agentId)].filter((id): id is string => !!id))];
-
-    const accountable = await agentAccountabilityService(db).resolveForAgents(companyId, allAuthorAgentIds);
-    const accountability = new Map([...accountable].map(([id, value]) => [id, value.userId]));
-    const latestCriteria = Math.max(0, ...audit.filter(a => a.action === "dod_set" || (a.action === "issue.updated" && record(record(a.details)._previous).status === "done" && record(a.details).status !== "done")).map(a => a.createdAt.getTime()));
+    const proofData = loaded ?? await loadProof(companyId, [issue.id]);
+    const products = proofData.products.filter(p => p.issueId === issue.id);
+    const docRows = proofData.docRows.filter(d => d.issueId === issue.id);
+    const revisions = proofData.revisions.filter(r => r.issueId === issue.id);
+    const audit = proofData.audit.filter(a => a.entityId === issue.id);
+    const accountability = proofData.accountability;
+    const latestCriteria = proofData.invalidatedAt.get(issue.id) ?? 0;
     const evidence: Evidence[] = [];
-    for (const product of products) {
-      const meta = record(product.metadata);
-      const doc = docRows.find(d => d.key === meta.documentKey)?.doc;
-      if (!doc) continue;
-      const head = revisions.find(r => r.documentId === doc.id && r.id === doc.latestRevisionId && r.revisionNumber === doc.latestRevisionNumber && r.body === doc.latestBody);
-      if (!head || (!head.userId && !head.agentId)) continue;
-      const authorUserIds = head.userId ? [head.userId] : [];
-      const authorAgentIds = head.agentId ? [head.agentId] : [];
-      const proof = independentDocumentCompletion({ issueStatus: issue.status, criteriaPresent: criteria.length > 0, criteriaDigest, authorUserIds, authorAgentIds, accountability, document: doc, product });
-      if (!proof || Date.parse(proof.acceptedAt) < latestCriteria) continue;
-      // Metadata and status alone can be author-written. Require the existing server acceptance audit.
-      const trusted = audit.some(a => a.action === "issue.work_product_updated" && a.origin === "server" && a.actorType === "user" && a.actorId === proof.reviewerUserId
-        && record(a.details).reason === "issue_accepted" && record(a.details).workProductId === product.id && record(a.details).acceptedRevisionNumber === proof.revisionNumber && record(a.details).criteriaDigest === criteriaDigest
-        && a.createdAt.getTime() >= latestCriteria);
-      if (trusted && !evidence.some(e => e.revisionId === proof.revisionId)) evidence.push(proof);
+    const submitted = products.filter(p => ["ready_for_review", "approved", "changes_requested"].includes(p.status));
+    for (const event of audit) {
+      const review = record(record(event.details).completionReview);
+      const reviewer = typeof review.reviewerUserId === "string" ? review.reviewerUserId : null;
+      if (issue.status !== "done" || !criteria.length || !criteriaDigest || event.action !== "issue.completion_accepted"
+        || event.origin !== "server" || event.actorType !== "user" || event.actorId !== reviewer || isSyntheticUser(reviewer)
+        || record(event.details).reason !== "issue_completion_accepted" || review.version !== 1 || review.criteriaDigest !== criteriaDigest
+        || event.createdAt.getTime() < latestCriteria || !submitted.length || !Array.isArray(review.documents)) continue;
+      if (!Array.isArray(review.workProductIds) || JSON.stringify([...new Set(review.workProductIds)].sort()) !== JSON.stringify(submitted.map(p => p.id).sort())
+        || review.documents.length !== submitted.length) continue;
+      const proofs: Evidence[] = [];
+      for (const product of submitted) {
+        const pinned = record(review.documents.find(d => record(d).workProductId === product.id));
+        const key = record(product.metadata).documentKey;
+        const doc = docRows.find(d => d.key === key && d.doc.id === pinned.documentId)?.doc;
+        const head = revisions.find(r => r.documentId === doc?.id && r.id === doc?.latestRevisionId && r.revisionNumber === doc?.latestRevisionNumber && r.body === doc?.latestBody);
+        const creator = record(pinned.revisionCreator);
+        if (product.type !== "document" || !doc || !head || key !== pinned.documentKey
+          || pinned.revisionId !== head.id || pinned.revisionNumber !== head.revisionNumber
+          || pinned.sha256 !== createHash("sha256").update(head.body, "utf8").digest("hex")
+          || creator.agentId !== head.agentId || creator.userId !== head.userId) { proofs.length = 0; break; }
+        // Review authority comes only from the complete immutable server closure,
+        // never from a product author's mutable acceptance metadata.
+        const proof = independentDocumentCompletion({ issueStatus: issue.status, criteriaPresent: true, criteriaDigest,
+          authorUserIds: head.userId ? [head.userId] : [], authorAgentIds: head.agentId ? [head.agentId] : [], accountability,
+          document: doc, product: { ...product, metadata: { documentKey: key, acceptance: {
+            criteriaDigest, acceptedByUserId: reviewer, acceptedAt: event.createdAt.toISOString(),
+            acceptedRevisionId: head.id, acceptedRevisionNumber: head.revisionNumber,
+          } } } });
+        if (!proof) { proofs.length = 0; break; }
+        proofs.push(proof);
+      }
+      for (const proof of proofs) if (!evidence.some(e => e.revisionId === proof.revisionId)) evidence.push(proof);
     }
     // PR1 adds this audit JSON to existing activity; absent legacy events remain unknown.
     const completed = record(issue.executionState).completedStageIds;
@@ -127,7 +164,6 @@ export function issueGoalContributionService(db: Db) {
       if (principal.kind !== "bridge_endpoint" || typeof principal.id !== "string" || !delegator || isSyntheticUser(delegator) || !Array.isArray(review.documents) || !review.documents.length) continue;
       // The review covers the submitted set, not a subset that was pinned before
       // another artifact arrived. Unsupported or unbound submissions stay unknown.
-      const submitted = products.filter(p => ["ready_for_review", "approved", "changes_requested"].includes(p.status));
       if (!Array.isArray(review.workProductIds) || JSON.stringify([...new Set(review.workProductIds)].sort()) !== JSON.stringify(submitted.map(p => p.id).sort())) continue;
       if (!submitted.length || submitted.some(p => p.type !== "document" || typeof record(p.metadata).documentKey !== "string"
         || !(review.documents as unknown[]).some(d => record(d).documentKey === record(p.metadata).documentKey))) continue;
@@ -170,20 +206,28 @@ export function issueGoalContributionService(db: Db) {
     return context(companyId, issue, goalRows, project?.goalId ?? null, root?.id ?? null);
   }
   async function forGoal(companyId: string, goalId: string, visibleWhere?: SQL) {
-    const [goalRows, rows, root] = await Promise.all([
+    const [goalRows, root] = await Promise.all([
       db.select().from(goals).where(eq(goals.companyId, companyId)),
-      db.select({ issue: issues, projectGoalId: projects.goalId }).from(issues).leftJoin(projects, and(eq(projects.id, issues.projectId), eq(projects.companyId, companyId))).where(and(eq(issues.companyId, companyId), visibleWhere)),
       getDefaultCompanyGoal(db, companyId),
     ]);
     if (!goalRows.some(g => g.id === goalId)) throw notFound("Goal not found");
+    const descendantIds = goalRows.filter(g => {
+      const chain = contributionGoalPath(companyId, g.id, goalRows);
+      return chain.complete && chain.path.some(p => p.id === goalId);
+    }).map(g => g.id);
+    const effectiveGoal = sql<string>`coalesce(${issues.goalId}, ${projects.goalId}, case when ${issues.projectId} is null then ${root?.id ?? null}::uuid else null end)`;
+    const rows = descendantIds.length ? await db.select({ issue: { id: issues.id, goalId: issues.goalId, goalContribution: issues.goalContribution,
+      projectId: issues.projectId, definitionOfDone: issues.definitionOfDone, status: issues.status, executionState: issues.executionState, executionPolicy: issues.executionPolicy },
+      projectGoalId: projects.goalId }).from(issues)
+      .leftJoin(projects, and(eq(projects.id, issues.projectId), eq(projects.companyId, companyId)))
+      .where(and(eq(issues.companyId, companyId), visibleWhere, sql`${issues.goalContribution} ->> 'mode' IS DISTINCT FROM 'unlinked'`, inArray(effectiveGoal, descendantIds))) : [];
+    const eligible = rows.filter(r => r.issue.status === "done" && issueGoalContributionSchema.safeParse(r.issue.goalContribution).success);
+    const proofData = eligible.length ? await loadProof(companyId, eligible.map(r => r.issue.id)) : undefined;
     const tasks: Array<{ id: string; goalId: string | null; legacy: boolean; verified: boolean }> = [];
     for (const { issue, projectGoalId } of rows) {
-      if (issue.goalContribution?.mode === "unlinked") continue;
       const effective = issue.goalId ?? projectGoalId ?? (!issue.projectId ? root?.id ?? null : null);
-      const chain = contributionGoalPath(companyId, effective, goalRows);
-      if (!chain.complete || !chain.path.some(g => g.id === goalId)) continue;
       const explicit = issueGoalContributionSchema.safeParse(issue.goalContribution);
-      const c = explicit.success && explicit.data.mode === "linked" && issue.status === "done" ? await context(companyId, issue, goalRows, projectGoalId, root?.id ?? null) : null;
+      const c = explicit.success && explicit.data.mode === "linked" && issue.status === "done" ? await context(companyId, issue, goalRows, projectGoalId, root?.id ?? null, proofData) : null;
       tasks.push({ id: issue.id, goalId: effective, legacy: !explicit.success, verified: c?.completion.state === "verified" });
     }
     return rollupGoalContributions(companyId, goalId, goalRows, tasks);

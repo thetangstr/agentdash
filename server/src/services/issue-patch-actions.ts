@@ -1,8 +1,8 @@
 import { goalContributionCriteriaDigest } from "./issue-goal-contribution.js";
 // AgentDash: canonical PATCH acceptance. Plans are private and confer no authority.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
-import { companies, heartbeatRuns, issues, issueExecutionDecisions, issueThreadInteractions, issueWorkProducts, type Db } from "@paperclipai/db";
+import { companies, documentRevisions, documents, heartbeatRuns, issueDocuments, issues, issueExecutionDecisions, issueThreadInteractions, issueWorkProducts, type Db } from "@paperclipai/db";
 import { extractIssueReferenceMatches, preserveIssueRecoveryBudget, updateIssueRouteSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { conflict, notFound, HttpError } from "../errors.js";
@@ -802,15 +802,35 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
           // and the commit; if the client sent a revision older than the
           // latest, the whole PATCH is refused with 409.
           const awaiting = await tx
-            .select({ id: issueWorkProducts.id, metadata: issueWorkProducts.metadata })
+            .select({ id: issueWorkProducts.id, type: issueWorkProducts.type, metadata: issueWorkProducts.metadata })
             .from(issueWorkProducts)
             .where(and(
               eq(issueWorkProducts.companyId, issue.companyId),
               eq(issueWorkProducts.issueId, issue.id),
               inArray(issueWorkProducts.status, ["ready_for_review", "changes_requested"]),
-            ));
+            )).for("update");
           const docsByKey = await listIssueDocumentsByKey(tx, issue.companyId,
             new Map([[issue.id, awaiting.map((product) => workProductDocumentKey(product.metadata)).filter((key): key is string => !!key)]]));
+          const nativeHeads = await tx.select({ key: issueDocuments.key, documentId: documents.id,
+            revisionId: documentRevisions.id, revisionNumber: documentRevisions.revisionNumber,
+            headNumber: documents.latestRevisionNumber, body: documentRevisions.body, headBody: documents.latestBody,
+            agentId: documentRevisions.createdByAgentId, userId: documentRevisions.createdByUserId,
+          }).from(issueDocuments).innerJoin(documents, eq(documents.id, issueDocuments.documentId))
+            .innerJoin(documentRevisions, and(eq(documentRevisions.documentId, documents.id), eq(documentRevisions.id, documents.latestRevisionId)))
+            .where(and(eq(issueDocuments.companyId, issue.companyId), eq(issueDocuments.issueId, issue.id), eq(documents.companyId, issue.companyId), eq(documentRevisions.companyId, issue.companyId)));
+          // Additive proof capture only: existing human acceptance behavior is
+          // unchanged. Incomplete/unsupported closures cannot certify completion.
+          const completionReview = { version: 1, id: randomUUID(), reviewerUserId: actor.actorId,
+            criteriaDigest: goalContributionCriteriaDigest(issue.definitionOfDone), acceptedAt: new Date().toISOString(),
+            workProductIds: awaiting.map(p => p.id), documents: awaiting.flatMap(product => {
+              const key = workProductDocumentKey(product.metadata);
+              const head = nativeHeads.find(d => d.key === key);
+              if (product.type !== "document" || !head || head.revisionNumber !== head.headNumber || head.body !== head.headBody || (!head.agentId && !head.userId)) return [];
+              return [{ workProductId: product.id, documentId: head.documentId, documentKey: head.key,
+                revisionId: head.revisionId, revisionNumber: head.revisionNumber,
+                sha256: createHash("sha256").update(head.body, "utf8").digest("hex"),
+                revisionCreator: { agentId: head.agentId, userId: head.userId } }];
+            }) };
           const seenRevisions = intent.acceptedDocumentRevisions ?? {};
           for (const product of awaiting) {
             const documentKey = workProductDocumentKey(product.metadata);
@@ -875,13 +895,18 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
                 status: "approved",
                 reviewState: "approved",
                 reason: "issue_accepted",
+                completionReviewId: completionReview.id,
                 criteriaDigest: goalContributionCriteriaDigest(issue.definitionOfDone),
                 ...(documentKey ? { documentKey } : {}),
                 ...(doc ? { acceptedRevisionNumber: doc.latestRevisionNumber } : {}),
+                ...(completionReview.documents.find(d => d.workProductId === product.id) ?? {}),
                 ...context.attribution,
               },
             });
           }
+          if (awaiting.length) await audit({ companyId: issue.companyId, actorType: actor.actorType, actorId: actor.actorId,
+            agentId: actor.agentId, runId: actor.runId, action: "issue.completion_accepted", entityType: "issue", entityId: issue.id,
+            details: { reason: "issue_completion_accepted", completionReview, ...context.attribution } });
         }
         // Reopening an accepted issue (done to an open status) withdraws that
         // acceptance: work products approved by it go back to waiting for

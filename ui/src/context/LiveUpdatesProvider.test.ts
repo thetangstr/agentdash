@@ -850,7 +850,7 @@ describe('workforce readiness activity invalidation', () => {
 });
 
 describe("goal contribution freshness", () => {
-  it.each(["issue.updated", "issue.document_updated", "dod_set", "issue.assistant_reviewed"])("invalidates only this company's contribution totals on %s", action => {
+  it.each(["issue.updated", "issue.document_updated", "dod_set", "issue.assistant_reviewed", "issue.completion_accepted"])("invalidates only this company's contribution totals on %s", action => {
     const client = new QueryClient();
     for (const company of ["company-1", "company-2"]) client.setQueryData(["goals", "contributions", company, "goal-1"], { verifiedContributions: 1 });
     __liveUpdatesTestUtils.invalidateActivityQueries(client, "company-1", { entityType: "issue", entityId: "issue-1", action }, { userId: null, agentId: null });

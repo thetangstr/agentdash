@@ -66,3 +66,18 @@ success or replacing the existing intake, review or evaluator mechanisms.
   integration checks, not claims made by the standalone projection fixture.
 - Live HQ admission, installed connector upgrades, independent review and the
   broader repository suite remain separate verification stages.
+
+## Corrective review pass
+
+Independent review reproduced a new submitted document leaving manual completion
+verified, and mutable product metadata redirecting a prior manual acceptance to a
+never-reviewed document. Both were first captured as failing authenticated HTTP
+regressions. New manual proof uses one immutable server closure with complete
+product scope and exact document/revision/content/creator bindings. Legacy
+product-only audits remain unknown; human acceptance authority is unchanged.
+
+A query-count regression also reproduced 14 reads for one completed task growing
+to 32 for four. The corrected endpoint filters visible descendant IDs in SQL,
+selects only projection fields, batches current submitted products and immutable
+heads, and aggregates invalidation times. Current proof query count stays fixed
+as tasks and historical revision rows are added; no persistent cache is added.

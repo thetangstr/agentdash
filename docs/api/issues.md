@@ -442,6 +442,14 @@ A qualifying existing whole-task human acceptance or trusted delegated review
 record can support completion. The latter remains assistant judgment, never a
 human approval; any required human approval stage must still finish before the
 task can count as done. Generic product status or an unbound comment is not proof.
+New human acceptance proof records one atomic closure with its entire accepted
+product set, exact document IDs/keys, immutable revision IDs/numbers, content
+hashes and revision creators. Verification must cover every current submitted
+product from that closure; extra, unsupported, stale or self-authored evidence
+keeps completion unknown. Mutable product metadata cannot transfer an acceptance
+to another document. Older acceptance audits without this binding remain unknown.
+Goal rollups filter visible descendant tasks before batching current-head proof
+reads, and do not load historical document bodies for each completed task.
 The bridge uses its existing propose → exact readback → explicit confirm flow
 and includes the selected goal, rationale and acceptance criteria. Old handles
 remain usable with their original meaning.

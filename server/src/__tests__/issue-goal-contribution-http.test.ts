@@ -54,12 +54,12 @@ describe("goal contribution through authenticated task and goal HTTP", () => {
     const r = await request(f.owner.token, `/companies/${f.company.id}/issues`, "POST", { title: "Improve first session", status: "in_review", goalId: f.child.id, goalContribution: { mode: "linked", rationale: "Remove the first-session abandonment step" }, definitionOfDone: dod, ...extra });
     expect(r.status, await r.clone().text()).toBe(201); return r.json();
   }
-  async function document(f: Awaited<ReturnType<typeof fixture>>, issueId: string) {
+  async function document(f: Awaited<ReturnType<typeof fixture>>, issueId: string, key = "result") {
     const revisionId = randomUUID();
     const [doc] = await db.insert(documents).values({ companyId: f.company.id, title: "Verified brief", latestBody: "Internal fixture body", latestRevisionId: revisionId, createdByUserId: f.author.id, updatedByUserId: f.author.id }).returning();
     await db.insert(documentRevisions).values({ id: revisionId, companyId: f.company.id, documentId: doc.id, revisionNumber: 1, body: doc.latestBody, createdByUserId: f.author.id });
-    await db.insert(issueDocuments).values({ companyId: f.company.id, issueId, documentId: doc.id, key: "result" });
-    await workProductService(db).createForIssue(issueId, f.company.id, { type: "document", provider: "paperclip", title: "Verified brief", status: "ready_for_review", reviewState: "needs_board_review", metadata: { documentKey: "result" } });
+    await db.insert(issueDocuments).values({ companyId: f.company.id, issueId, documentId: doc.id, key });
+    await workProductService(db).createForIssue(issueId, f.company.id, { type: "document", provider: "paperclip", title: "Verified brief", status: "ready_for_review", reviewState: "needs_board_review", metadata: { documentKey: key } });
     return doc;
   }
   it("preserves legacy clients and deliberate unlinked work without an inferred claim", async () => {
@@ -96,6 +96,54 @@ describe("goal contribution through authenticated task and goal HTTP", () => {
     await db.update(issues).set({ definitionOfDone: dod }).where(eq(issues.id, i.id));
     await db.update(documents).set({ latestRevisionId: randomUUID(), latestRevisionNumber: 2 }).where(eq(documents.id, doc.id));
     expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+  });
+
+  it("withdraws manual completion proof when a new submitted document was not in the accepted closure", async () => {
+    const f = await fixture(), i = await task(f); await document(f, i.id);
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1 } })).status).toBe(200);
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("verified");
+    const second = await document(f, i.id, "new-result");
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+    expect((await (await request(f.owner.token, `/goals/${f.root.id}/contributions`)).json()).verifiedContributions).toBe(0);
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "in_review" })).status).toBe(200);
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1, "new-result": 1 } })).status).toBe(200);
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("verified");
+    expect((await (await request(f.owner.token, `/goals/${f.root.id}/contributions`)).json()).verifiedContributions).toBe(1);
+    const nextRevision = randomUUID();
+    await db.insert(documentRevisions).values({ id: nextRevision, companyId: f.company.id, documentId: second.id, revisionNumber: 2, body: "Revised second document", createdByUserId: f.author.id });
+    await db.update(documents).set({ latestRevisionId: nextRevision, latestRevisionNumber: 2, latestBody: "Revised second document" }).where(eq(documents.id, second.id));
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+  });
+
+  it("keeps legacy partial product approvals and mixed unsupported closures unknown", async () => {
+    const f = await fixture(), i = await task(f); await document(f, i.id);
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1 } })).status).toBe(200);
+    const closure = (await db.select().from(activityLog).where(and(eq(activityLog.entityId, i.id), eq(activityLog.action, "issue.completion_accepted"))))[0];
+    expect((closure.details as any).completionReview.documents[0]).toMatchObject({ documentKey: "result", revisionNumber: 1, revisionCreator: { userId: f.author.id } });
+    // Old per-product acceptance audits/metadata lack one bound whole closure.
+    await db.delete(activityLog).where(eq(activityLog.id, closure.id));
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "in_review" })).status).toBe(200);
+    await workProductService(db).createForIssue(i.id, f.company.id, { type: "artifact", provider: "fixture", title: "Unsupported evidence", status: "ready_for_review", metadata: { documentKey: "result" } });
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1 } })).status).toBe(200);
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+  });
+
+  it("does not let an ordinary artifact author redirect a manual acceptance to a never-reviewed document", async () => {
+    const f = await fixture(), i = await task(f); await document(f, i.id);
+    await db.insert(companyMemberships).values({ companyId: f.company.id, principalType: "user", principalId: f.author.id, membershipRole: "member" });
+    const unseen = await document(f, i.id, "never-reviewed");
+    const products = await db.select().from(issueWorkProducts).where(eq(issueWorkProducts.issueId, i.id));
+    const original = products.find(p => (p.metadata as any).documentKey === "result")!;
+    const draft = products.find(p => (p.metadata as any).documentKey === "never-reviewed")!;
+    await db.update(issueWorkProducts).set({ status: "draft" }).where(eq(issueWorkProducts.id, draft.id));
+    expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1 } })).status).toBe(200);
+    const [accepted] = await db.select().from(issueWorkProducts).where(eq(issueWorkProducts.id, original.id));
+    const metadata = accepted.metadata as any;
+    const forged = await request(f.author.token, `/work-products/${original.id}`, "PATCH", { metadata: { ...metadata, documentKey: "never-reviewed", acceptance: { ...metadata.acceptance, acceptedRevisionId: unseen.latestRevisionId } } });
+    expect(forged.status, await forged.clone().text()).toBe(200);
+    expect((await (await request(f.owner.token, `/issues/${i.id}/goal-contribution`)).json()).completion.state).toBe("unknown");
+    expect((await (await request(f.owner.token, `/goals/${f.root.id}/contributions`)).json()).verifiedContributions).toBe(0);
   });
 
   it("consumes optional scoped assistant review audit without a second manual product acceptance and preserves approval gates", async () => {
@@ -197,5 +245,26 @@ describe("goal contribution through authenticated task and goal HTTP", () => {
     expect((await request(f.reader.token, `/issues/${i.id}/goal-contribution`)).status).toBe(404);
     const r = await request(f.reader.token, `/goals/${f.root.id}/contributions`); expect(r.status, await r.clone().text()).toBe(200);
     expect(await r.json()).toMatchObject({ linkedTasks: 0, verifiedContributions: 0 });
+  });
+
+  it("batches current proof reads when completed descendants and document history grow", async () => {
+    const f = await fixture();
+    async function completed() {
+      const i = await task(f), doc = await document(f, i.id);
+      expect((await request(f.owner.token, `/issues/${i.id}`, "PATCH", { status: "done", acceptedDocumentRevisions: { result: 1 } })).status).toBe(200);
+      return { i, doc };
+    }
+    const first = await completed();
+    const selects = vi.spyOn(db, "select");
+    const read = () => request(f.owner.token, `/goals/${f.root.id}/contributions`);
+    try {
+      selects.mockClear(); expect((await (await read()).json()).verifiedContributions).toBe(1);
+      const oneTaskQueries = selects.mock.calls.length;
+      for (let n = 0; n < 3; n++) await completed();
+      await db.insert(documentRevisions).values(Array.from({ length: 40 }, (_, n) => ({ companyId: f.company.id,
+        documentId: first.doc.id, revisionNumber: n + 2, body: "Historical body without current proof", createdByUserId: f.author.id })));
+      selects.mockClear(); expect((await (await read()).json()).verifiedContributions).toBe(4);
+      expect(selects.mock.calls.length).toBe(oneTaskQueries);
+    } finally { selects.mockRestore(); }
   });
 });
