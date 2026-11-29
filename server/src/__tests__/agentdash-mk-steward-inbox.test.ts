@@ -122,7 +122,7 @@ describe("steward inbox caller existence", () => {
     }
   });
 
-  it("widens the bridge route allowlist by exactly the whoami, inbox and work routes", () => {
+  it("limits bridge endpoints to the exact machine, inbox, work and scoped review routes", () => {
     const source = readFileSync(path.join(repoRoot, "server/src/middleware/auth.ts"), "utf8");
     const block = source.match(/const BRIDGE_ENDPOINT_ROUTES = new Set\(\[([\s\S]*?)\]\);/);
     expect(block, "BRIDGE_ENDPOINT_ROUTES must remain a literal set").toBeTruthy();
@@ -154,6 +154,11 @@ describe("steward inbox caller existence", () => {
         "/api/bridge/work/request",
         "/api/bridge/work/request/respond",
         "/api/bridge/work/request/confirm",
+        // Scoped review uses its own current delegation and exact-readback guards.
+        "/api/bridge/reviews/inbox",
+        "/api/bridge/reviews/pickup",
+        "/api/bridge/reviews/propose",
+        "/api/bridge/reviews/confirm",
       ].sort(),
     );
   });
