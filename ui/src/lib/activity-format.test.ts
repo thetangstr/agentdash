@@ -76,6 +76,36 @@ describe("activity formatting", () => {
   });
 });
 
+describe("delegated assistant review activity", () => {
+  it.each([
+    ["accept", "accepted the result through a delegated assistant"],
+    ["return", "requested changes through a delegated assistant"],
+    ["await_evidence", "requested more evidence through a delegated assistant"],
+  ])("renders %s as an assistant decision without claiming human approval", (outcome, phrase) => {
+    const details = { review: { outcome, humanJudgment: false, assistantPrincipal: { kind: "bridge_endpoint", id: "assistant-1" }, delegatorUserId: "person-1" } };
+    expect(formatIssueActivityAction("issue.assistant_reviewed", details)).toBe(phrase);
+    expect(formatActivityVerb("issue.assistant_reviewed", details)).toBe(`${phrase} on`);
+    expect(formatActivityVerb("issue.assistant_reviewed", details)).not.toMatch(/approved|person's decision/);
+  });
+
+  it.each([
+    ["issue.reviewer_delegated", "delegated the review of", "delegated this review to an assistant"],
+    ["issue.review_picked_up", "picked up a delegated review of", "picked up this delegated review"],
+    ["issue.reviewer_delegation_revoked", "revoked an assistant review delegation for", "revoked the assistant review delegation"],
+  ])("explains the owner-visible scope change %s", (action, feed, detail) => {
+    expect(formatActivityVerb(action)).toBe(feed);
+    expect(formatIssueActivityAction(action)).toBe(detail);
+    expect(isSystemPlumbingActivity(action)).toBe(false);
+  });
+
+  it("keeps missing or unfamiliar outcomes as reviews rather than acceptance", () => {
+    for (const details of [null, { review: { outcome: "future_outcome" } }, { review: "untrusted text" }]) {
+      expect(formatIssueActivityAction("issue.assistant_reviewed", details)).toBe("recorded a delegated assistant review");
+      expect(formatActivityVerb("issue.assistant_reviewed", details)).toBe("recorded a delegated assistant review on");
+    }
+  });
+});
+
 // AgentDash (Scan 3, lane J): plumbing events are system events in plain words.
 describe("system plumbing activity", () => {
   it("marks lease and preflight events as system plumbing, and leaves real work alone", () => {
@@ -457,6 +487,7 @@ const SERVER_WRITTEN_ACTIVITY_ACTIONS = [
   "issue.approval_linked",
   "issue.approval_unlinked",
   "issue.approvers_updated",
+  "issue.assistant_reviewed",
   "issue.assignment_wakeup_requested",
   "issue.attachment_added",
   "issue.attachment_removed",
@@ -491,6 +522,9 @@ const SERVER_WRITTEN_ACTIVITY_ACTIONS = [
   "issue.released",
   "issue.responsibility_mapped",
   "issue.requester_changes_requested",
+  "issue.review_picked_up",
+  "issue.reviewer_delegated",
+  "issue.reviewer_delegation_revoked",
   "issue.reviewers_updated",
   "issue.task_recovery_authorized",
   "issue.task_recovery_permit_consumed",

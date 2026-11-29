@@ -299,6 +299,7 @@ const ACTIVITY_ROW_VERBS: Record<string, string> = {
   "issue.approval_linked": "linked an approval to",
   "issue.approval_unlinked": "unlinked an approval from",
   "issue.approvers_updated": "updated approvers on",
+  "issue.assistant_reviewed": "recorded a delegated assistant review on",
   "issue.assignment_wakeup_requested": "requested a wake-up for the assignee of",
   "issue.attachment_added": "attached file to",
   "issue.attachment_removed": "removed attachment from",
@@ -334,6 +335,9 @@ const ACTIVITY_ROW_VERBS: Record<string, string> = {
   "issue.relations.updated": "updated references on",
   "issue.released": "released",
   "issue.responsibility_mapped": "linked a responsibility to",
+  "issue.review_picked_up": "picked up a delegated review of",
+  "issue.reviewer_delegated": "delegated the review of",
+  "issue.reviewer_delegation_revoked": "revoked an assistant review delegation for",
   "issue.reviewers_updated": "updated reviewers on",
   "issue.task_recovery_authorized": "authorized a recovery attempt on",
   "issue.task_recovery_permit_consumed": "used a recovery attempt on",
@@ -418,6 +422,10 @@ const ACTIVITY_ROW_VERBS: Record<string, string> = {
 };
 
 const ISSUE_ACTIVITY_LABELS: Record<string, string> = {
+  "issue.assistant_reviewed": "recorded a delegated assistant review",
+  "issue.review_picked_up": "picked up this delegated review",
+  "issue.reviewer_delegated": "delegated this review to an assistant",
+  "issue.reviewer_delegation_revoked": "revoked the assistant review delegation",
   "issue.created": "created the issue",
   "issue.updated": "updated the issue",
   "issue.checked_out": "checked out the issue",
@@ -668,6 +676,17 @@ function formatWorkProductUpdatePhrase(details: ActivityDetails): string | null 
   return phrase(key ? `the ${humanizeDocumentKey(key)}` : "the deliverable");
 }
 
+function formatAssistantReviewPhrase(details: ActivityDetails): string | null {
+  const review = details?.review;
+  if (!review || typeof review !== "object" || Array.isArray(review)) return null;
+  switch ((review as Record<string, unknown>).outcome) {
+    case "accept": return "accepted the result through a delegated assistant";
+    case "return": return "requested changes through a delegated assistant";
+    case "await_evidence": return "requested more evidence through a delegated assistant";
+    default: return null;
+  }
+}
+
 /**
  * AgentDash (c4 trust): approval rows carried "requested approval" /
  * "rejected" with no object — "Person A rejected" told the owner nothing. The
@@ -904,6 +923,10 @@ export function formatActivityVerb(
   details?: Record<string, unknown> | null,
   options: ActivityFormatOptions = {},
 ): string {
+  if (action === "issue.assistant_reviewed") {
+    const phrase = formatAssistantReviewPhrase(details);
+    if (phrase) return `${phrase} on`;
+  }
   if (action === "issue.updated") {
     const issueUpdatedVerb = formatIssueUpdatedVerb(details);
     if (issueUpdatedVerb) return issueUpdatedVerb;
@@ -937,6 +960,10 @@ export function formatIssueActivityAction(
   details?: Record<string, unknown> | null,
   options: ActivityFormatOptions = {},
 ): string {
+  if (action === "issue.assistant_reviewed") {
+    const phrase = formatAssistantReviewPhrase(details);
+    if (phrase) return phrase;
+  }
   if (action === "issue.updated") {
     const issueUpdatedAction = formatIssueUpdatedAction(details, options);
     if (issueUpdatedAction) return issueUpdatedAction;
