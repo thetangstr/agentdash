@@ -964,3 +964,22 @@ An owner may declare an exact issue-document check using `{ "kind": "record", "r
 
 Current acceptance requires matching current document heads. Deletion, replacement, newer content or scope changes can make captured proof unavailable. Stored cards describe their pinned ledger cut and formula. Report pending proof or stale evidence in a card OR comment, with the actual document/revision and run references. Never fabricate proof flags or treat an automated local-board action as genuine human calibration.
 <!-- /AgentDash: native-output-proof -->
+
+
+<!-- AgentDash: task-goal-contribution — DO NOT REMOVE OR REORDER THIS BLOCK -->
+## Explain each task's contribution
+
+When creating work, provide a same-company `goalId` and `goalContribution:
+{ mode: "linked", rationale: "how this task advances the goal" }`, plus verifiable
+`definitionOfDone` criteria. For genuinely unlinked work use `goalId: null` and
+`{ mode: "unlinked", rationale: "why this work is outside the goal tree" }`.
+Changing a goal needs a fresh contribution declaration in the same PATCH. Older
+tasks without one remain unspecified; do not invent historical rationale.
+
+Read `GET /api/issues/:id/goal-contribution` for task → subgoal → company goal,
+criteria and independently accepted current document evidence. Card OR comment
+can explain the rationale to a person; the structured fields preserve the link.
+A task marked done, a checked criterion or an author claim does not independently
+verify completion. Verified contribution counts tasks once and remains separate
+from actual customer/business outcome measurements and reserved human approvals.
+<!-- /AgentDash: task-goal-contribution -->

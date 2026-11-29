@@ -705,6 +705,9 @@ function invalidateActivityQueries(
   }
 
   if (entityType === "issue") {
+    if (action === "dod_set" || action === "issue.completion_accepted" || action === "issue.assistant_reviewed" || action?.startsWith("issue.document_") || action?.startsWith("issue.work_product_") || ["issue.created", "issue.updated", "issue.deleted"].includes(action ?? "")) {
+      queryClient.invalidateQueries({ queryKey: queryKeys.goals.contributions(companyId) });
+    }
     queryClient.invalidateQueries({ queryKey: queryKeys.issues.list(companyId) });
     queryClient.invalidateQueries({ queryKey: queryKeys.issues.listMineByMe(companyId) });
     queryClient.invalidateQueries({ queryKey: queryKeys.issues.listTouchedByMe(companyId) });
@@ -790,6 +793,7 @@ function invalidateActivityQueries(
 
   if (entityType === "goal") {
     queryClient.invalidateQueries({ queryKey: queryKeys.goals.list(companyId) });
+    queryClient.invalidateQueries({ queryKey: queryKeys.goals.contributions(companyId) });
     if (entityId) queryClient.invalidateQueries({ queryKey: queryKeys.goals.detail(entityId) });
     return;
   }

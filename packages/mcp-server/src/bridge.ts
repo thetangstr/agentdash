@@ -106,6 +106,9 @@ export function bridgeTools(client: PaperclipApiClient): ToolDefinition[] {
         items: z
           .array(
             z.object({
+              goalId: z.string().uuid().nullable().optional().describe("Choose a same-company goal/subgoal ID from inbox_agents; null only for explicitly unlinked work."),
+              goalContribution: z.object({ mode: z.enum(["linked", "unlinked"]), rationale: z.string().trim().min(1).max(2000) }).optional().describe("Explain how this task contributes, or why it is outside the goal tree. Read back the exact choice before confirmation."),
+              acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).min(1).max(20).optional().describe("Verifiable completion criteria, read back verbatim."),
               agent: z.string().min(1),
               work: z.string().min(1).describe("Short name for the job; becomes the issue title"),
               description: z

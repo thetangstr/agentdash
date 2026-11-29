@@ -1,3 +1,4 @@
+import { issueGoalContributionService } from "../services/issue-goal-contribution.js";
 import { redactApprovalForReader } from "../redaction.js";
 import { issueCurrentAuthority } from "../services/issue-current-authority.js";
 import { registerRossRequestRoutes } from "./ross-requests.js";
@@ -1235,6 +1236,7 @@ export function issueRoutes(
     companyId: string;
     projectId: string | null;
     goalId: string | null;
+    goalContribution?: { mode: string } | null;
   }) {
     const projectPromise = issue.projectId ? projectsSvc.getById(issue.projectId) : Promise.resolve(null);
     const directGoalPromise = issue.goalId ? goalsSvc.getById(issue.goalId) : Promise.resolve(null);
@@ -1244,6 +1246,7 @@ export function issueRoutes(
       return { project, goal: directGoal };
     }
 
+    if (issue.goalContribution?.mode === "unlinked") return { project, goal: null };
     const projectGoalId = project?.goalId ?? project?.goalIds[0] ?? null;
     if (projectGoalId) {
       const projectGoal = await goalsSvc.getById(projectGoalId);
@@ -1759,7 +1762,16 @@ export function issueRoutes(
       mentionedProjects,
       currentExecutionWorkspace,
       workProducts,
+      ...(req.query.includeGoalContribution === "true" ? { goalContributionContext: await issueGoalContributionService(db).forIssue(issue.companyId, issue.id) } : {}),
     });
+  });
+
+  // AgentDash: same company/visibility guard as task detail; never aggregate hidden work.
+  router.get("/issues/:id/goal-contribution", async (req, res) => {
+    const issue = await svc.getById(req.params.id as string);
+    if (!issue) { res.status(404).json({ error: "Issue not found" }); return; }
+    assertCompanyAccess(req, issue.companyId);
+    res.json(await issueGoalContributionService(db).forIssue(issue.companyId, issue.id));
   });
 
   /**

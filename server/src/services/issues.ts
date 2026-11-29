@@ -1,3 +1,4 @@
+import { contributionGoalPath, assertContributionGoalPath } from "./issue-goal-contribution.js";
 import { isUniqueViolation } from "../lib/pg-error.js";
 import { workforceIssueInputs } from './workforce-inputs.js';
 import { Buffer } from "node:buffer";
@@ -266,6 +267,8 @@ export interface CheckoutOwnerEvaluation {
   adoptedFromRunId: string | null;
 }
 type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId"> & {
+  /** Internal readback precondition only; never authority or persisted task data. */
+  goalReadback?: Array<{ id: string; parentId: string | null; title: string }>;
   labelIds?: string[];
   blockedByIssueIds?: string[];
   inheritExecutionWorkspaceFromIssueId?: string | null;
@@ -1666,6 +1669,7 @@ const issueListSelect = {
   projectId: issues.projectId,
   projectWorkspaceId: issues.projectWorkspaceId,
   goalId: issues.goalId,
+  goalContribution: issues.goalContribution,
   parentId: issues.parentId,
   title: issues.title,
   description: sql<string | null>`
@@ -2622,12 +2626,15 @@ export function issueService(db: Db) {
     patch.goalId = resolveNextIssueGoalId({
       currentProjectId: existing.projectId,
       currentGoalId: existing.goalId,
+      currentGoalContribution: existing.goalContribution,
+      goalContribution: issueData.goalContribution,
       currentProjectGoalId,
       projectId: issueData.projectId,
       goalId: issueData.goalId,
       projectGoalId: nextProjectGoalId,
       defaultGoalId: defaultCompanyGoal?.id ?? null,
     });
+    if ((issueData.goalContribution ?? existing.goalContribution)?.mode === "linked" && patch.goalId) await assertContributionGoalPath(tx, existing.companyId, patch.goalId);
     if (nextLabelIds !== undefined) await assertValidLabelIds(existing.companyId, [...new Set(nextLabelIds)], tx);
     if (blockedByIssueIds !== undefined) await assertValidBlockedByIssueIds(existing.id, existing.companyId, blockedByIssueIds, tx);
     return { patch, issueData, nextLabelIds, blockedByIssueIds, actorAgentId, actorUserId,
@@ -3340,7 +3347,7 @@ export function issueService(db: Db) {
           ...issueData,
           parentId: parent.id,
           projectId: issueData.projectId ?? parent.projectId,
-          goalId: issueData.goalId ?? parent.goalId,
+          goalId: issueData.goalContribution?.mode === "unlinked" ? null : issueData.goalId ?? parent.goalId,
           requestDepth: clampIssueRequestDepth(Math.max(clampIssueRequestDepth(parent.requestDepth) + 1, issueData.requestDepth ?? 0)),
           description: appendAcceptanceCriteriaToDescription(issueData.description, acceptanceCriteria),
           definitionOfDone: issueData.definitionOfDone ?? definitionOfDoneFromAcceptanceCriteria(issueData.title, acceptanceCriteria),
@@ -3368,6 +3375,7 @@ export function issueService(db: Db) {
         blockedByIssueIds,
         inheritExecutionWorkspaceFromIssueId,
         routeUnownedTodoToChiefOfStaff,
+        goalReadback,
         ...issueData
       } = data;
       if (acceptance !== undefined) assertActivityAcceptance(acceptance);
@@ -3403,6 +3411,12 @@ export function issueService(db: Db) {
             .from(goals)
             .where(and(eq(goals.id, issueData.goalId), eq(goals.companyId, companyId)));
           if (!goalRow) throw notFound("Goal not found");
+          if (issueData.goalContribution?.mode === "linked") await assertContributionGoalPath(tx, companyId, issueData.goalId);
+        }
+        if (goalReadback) {
+          const goalRows = await tx.select().from(goals).where(eq(goals.companyId, companyId));
+          const currentPath = contributionGoalPath(companyId, issueData.goalId ?? null, goalRows);
+          if (!currentPath.complete || JSON.stringify(currentPath.path.map(g => [g.id, g.parentId, g.title])) !== JSON.stringify(goalReadback.map(g => [g.id, g.parentId, g.title]))) throw conflict("The goal changed after readback. Propose the assignment again.");
         }
         const defaultCompanyGoal = await getDefaultCompanyGoal(tx, companyId);
         const projectGoalId = await getProjectDefaultGoalId(tx, companyId, issueData.projectId);
@@ -3514,6 +3528,7 @@ export function issueService(db: Db) {
           goalId: resolveIssueGoalId({
             projectId: issueData.projectId,
             goalId: issueData.goalId,
+            goalContribution: issueData.goalContribution,
             projectGoalId,
             defaultGoalId: defaultCompanyGoal?.id ?? null,
           }),

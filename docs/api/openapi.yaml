@@ -4336,6 +4336,24 @@ components:
             - string
             - "null"
           format: uuid
+        goalContribution:
+          type:
+            - object
+            - "null"
+          properties:
+            mode:
+              type: string
+              enum:
+                - linked
+                - unlinked
+            rationale:
+              type: string
+              minLength: 1
+              maxLength: 2000
+          required:
+            - mode
+            - rationale
+          additionalProperties: false
         parentId:
           type:
             - string
@@ -5789,6 +5807,12 @@ components:
           type:
             - string
             - "null"
+        goalContribution:
+          anyOf:
+            - $ref: "#/components/schemas/IssueGoalContribution"
+            - type: "null"
+        goalContributionContext:
+          $ref: "#/components/schemas/IssueGoalContributionContext"
         ancestors:
           type: array
           items:
@@ -6569,6 +6593,129 @@ components:
             - type: object
               additionalProperties: {}
             - type: "null"
+    IssueGoalContribution:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - linked
+            - unlinked
+        rationale:
+          type: string
+      required:
+        - mode
+        - rationale
+    IssueGoalContributionContext:
+      type: object
+      properties:
+        intent:
+          anyOf:
+            - $ref: "#/components/schemas/IssueGoalContribution"
+            - type: "null"
+        linkage:
+          type: string
+          enum:
+            - linked
+            - unlinked
+            - legacy
+        goalPath:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              level:
+                type: string
+            required:
+              - id
+              - title
+              - level
+        ancestryComplete:
+          type: boolean
+        criteria:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              text:
+                type: string
+              done:
+                type: boolean
+            required:
+              - id
+              - text
+              - done
+        completion:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - verified
+                - unknown
+            reason:
+              type: string
+            evidence:
+              type: array
+              items:
+                type: object
+                properties:
+                  workProductId:
+                    type:
+                      - string
+                      - "null"
+                  documentKey:
+                    type: string
+                  revisionId:
+                    type: string
+                  revisionNumber:
+                    type: number
+                  reviewerUserId:
+                    type:
+                      - string
+                      - "null"
+                  acceptedAt:
+                    type: string
+                  humanJudgment:
+                    type: boolean
+                  sharedAccountability:
+                    type: boolean
+                  reviewerPrincipal:
+                    type: object
+                    properties:
+                      kind:
+                        type: string
+                      id:
+                        type: string
+                    required:
+                      - kind
+                      - id
+                  delegatorUserId:
+                    type: string
+                required:
+                  - workProductId
+                  - documentKey
+                  - revisionId
+                  - revisionNumber
+                  - reviewerUserId
+                  - acceptedAt
+          required:
+            - state
+            - reason
+            - evidence
+      required:
+        - intent
+        - linkage
+        - goalPath
+        - ancestryComplete
+        - criteria
+        - completion
     IssueLabel:
       type: object
       properties:
@@ -8473,6 +8620,24 @@ components:
             - string
             - "null"
           format: uuid
+        goalContribution:
+          type:
+            - object
+            - "null"
+          properties:
+            mode:
+              type: string
+              enum:
+                - linked
+                - unlinked
+            rationale:
+              type: string
+              minLength: 1
+              maxLength: 2000
+          required:
+            - mode
+            - rationale
+          additionalProperties: false
         parentId:
           type:
             - string

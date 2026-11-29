@@ -138,10 +138,16 @@ const issueRequestDepthInputSchema = z
   .nonnegative()
   .transform((value) => clampIssueRequestDepth(value));
 
+export const issueGoalContributionSchema = z.object({
+  mode: z.enum(["linked", "unlinked"]),
+  rationale: z.string().trim().min(1).max(2000),
+}).strict();
+
 const createIssueBaseSchema = z.object({
   projectId: z.guid().optional().nullable(),
   projectWorkspaceId: z.guid().optional().nullable(),
   goalId: z.guid().optional().nullable(),
+  goalContribution: issueGoalContributionSchema.optional().nullable(),
   parentId: z.guid().optional().nullable(),
   blockedByIssueIds: z.array(z.guid()).optional(),
   inheritExecutionWorkspaceFromIssueId: z.guid().optional().nullable(),

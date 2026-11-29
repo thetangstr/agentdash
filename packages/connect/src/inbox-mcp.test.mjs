@@ -56,6 +56,18 @@ describe("agentdash-connect mcp in Claude Desktop", () => {
 });
 
 describe("agentdash-connect mcp", () => {
+  it("advertises explicit goal intent and forwards its exact criteria without rewriting legacy handles", async () => {
+    const { handle, calls } = handler(() => ({ json: { ok: true, handle: "single-use" } }));
+    const listed = await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const properties = listed.result.tools.find(t => t.name === "inbox_propose").inputSchema.properties.items.items.properties;
+    expect(properties.goalContribution.properties.mode.enum).toEqual(["linked", "unlinked"]);
+    const item = { agent: "Agent A", work: "Improve onboarding", goalId: "goal-1", goalContribution: { mode: "linked", rationale: "Reduce friction" }, acceptanceCriteria: ["A user can finish"] };
+    await handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "inbox_propose", arguments: { kind: "assign_work", items: [item] } } });
+    expect(calls.at(-1).body.items).toEqual([item]);
+    await handle({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "inbox_confirm", arguments: { token: "legacy-single-use-handle" } } });
+    expect(calls.at(-1).body).toEqual({ token: "legacy-single-use-handle" });
+  });
+
   it("introduces itself as the person's own inbox, not an agent", async () => {
     const { handle } = handler(() => ({}));
     const res = await handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });

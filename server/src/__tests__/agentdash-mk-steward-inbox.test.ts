@@ -983,7 +983,7 @@ describeEmbeddedPostgres("agentdash-mk steward inbox", () => {
       items: [{ agent: agent.name, work: "draft the agenda" }],
     });
     expect(live.ok).toBe(true);
-    expect(live.readback).toEqual([`${agent.name} — draft the agenda — starts as soon as you confirm`]);
+    expect(live.readback).toEqual([`${agent.name} — draft the agenda — Goal contribution unspecified (legacy client) — starts as soon as you confirm`]);
 
     for (const name of ["CoS Reviewer", "CoS Approver"]) {
       const dead = await actions.propose(endpoint.id, {
@@ -1008,7 +1008,7 @@ describeEmbeddedPostgres("agentdash-mk steward inbox", () => {
 
     expect(proposal.ok).toBe(true);
     expect(proposal.readback).toEqual([
-      `${agent.name} — draft the site visit agenda — starts as soon as you confirm`,
+      `${agent.name} — draft the site visit agenda — Goal contribution unspecified (legacy client) — starts as soon as you confirm`,
     ]);
     expect(proposal.handle).toBeTruthy();
     // Proposing changes nothing.
@@ -1102,7 +1102,7 @@ describeEmbeddedPostgres("agentdash-mk steward inbox", () => {
       ],
     });
     expect(proposal.readback).toEqual([
-      `${agent.name} — draft the KPI summary (with a brief) — starts as soon as you confirm`,
+      `${agent.name} — draft the KPI summary (with a brief) — Goal contribution unspecified (legacy client) — starts as soon as you confirm`,
     ]);
 
     expect((await actions.confirm(endpoint.id, proposal.handle!)).ok).toBe(true);

@@ -47,6 +47,8 @@ const mockExecutionWorkspacesApi = vi.hoisted(() => ({
   list: vi.fn(),
 }));
 
+vi.mock("../api/goals", () => ({ goalsApi: { list: async () => [{ id: "goal-1", title: "Launch goal", level: "company" }] } }));
+
 const mockProjectsApi = vi.hoisted(() => ({
   list: vi.fn(),
 }));
@@ -242,10 +244,18 @@ async function typeTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   await flush();
 }
 
+async function fillContribution(container: HTMLElement, choice = "goal-1", rationale = "Reduce launch friction") {
+  const select = container.querySelector('select[aria-label="Goal or subgoal"]') as HTMLSelectElement;
+  expect(select).not.toBeNull();
+  await act(async () => { select.value = choice; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await typeTextareaValue(container.querySelector('textarea[aria-label="Contribution rationale"]') as HTMLTextAreaElement, rationale);
+}
+
 async function fillAcceptanceCriteria(container: HTMLElement, value = "The requested outcome is verifiable") {
   const criteriaInput = container.querySelector('textarea[aria-label="Acceptance criteria"]') as HTMLTextAreaElement | null;
   expect(criteriaInput).not.toBeNull();
   await typeTextareaValue(criteriaInput!, value);
+  await fillContribution(container);
 }
 
 async function waitForAssertion(assertion: () => void, attempts = 20) {
@@ -392,6 +402,7 @@ describe("NewIssueDialog", () => {
 
     const { root } = renderDialog(container);
     await flush();
+    await fillContribution(container);
 
     const submitButton = Array.from(container.querySelectorAll("button"))
       .find((button) => button.textContent?.includes("Create Sub-Issue"));
@@ -535,6 +546,8 @@ describe("NewIssueDialog", () => {
       "company-1",
       expect.objectContaining({
         title: "Create launch acceptance criteria",
+        goalId: "goal-1",
+        goalContribution: { mode: "linked", rationale: "Reduce launch friction" },
         definitionOfDone: {
           summary: "Create launch acceptance criteria",
           criteria: [
@@ -562,6 +575,7 @@ describe("NewIssueDialog", () => {
 
     const { root } = renderDialog(container);
     await flush();
+    await fillContribution(container);
 
     const submitButton = Array.from(container.querySelectorAll("button"))
       .find((button) => button.textContent?.includes("Create Sub-Issue"));
