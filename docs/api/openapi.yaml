@@ -6490,6 +6490,10 @@ components:
     IssueExecutionState:
       type: object
       properties:
+        reviewRoundId:
+          type:
+            - string
+            - "null"
         status:
           $ref: "#/components/schemas/IssueExecutionStateStatus"
         currentStageId:

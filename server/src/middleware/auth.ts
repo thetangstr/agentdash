@@ -124,6 +124,11 @@ const BRIDGE_ENDPOINT_ROUTES = new Set([
   "/api/bridge/work/request",
   "/api/bridge/work/request/respond",
   "/api/bridge/work/request/confirm",
+  // Narrow workflow review; no raw task/verdict write authority is granted.
+  "/api/bridge/reviews/inbox",
+  "/api/bridge/reviews/pickup",
+  "/api/bridge/reviews/propose",
+  "/api/bridge/reviews/confirm",
 ]);
 
 /** Path without query string or trailing slash, for allowlist comparison. */

@@ -151,6 +151,10 @@ describe("agentdash-connect mcp", () => {
         "inbox_decide",
         "inbox_propose",
         "inbox_sync",
+        "review_confirm",
+        "review_inbox",
+        "review_pickup",
+        "review_propose",
         "work_confirm_reply",
         "work_fetch_file",
         "work_list",
@@ -353,6 +357,7 @@ describe("registering the inbox tools with Claude Code", () => {
 
 describe("agentdash-connect mcp --read-only (the scheduled pre-review)", () => {
   const READ_ONLY = [
+    "review_inbox",
     "inbox_sync",
     "inbox_agents",
     "work_list",

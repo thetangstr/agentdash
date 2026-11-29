@@ -5,6 +5,7 @@ import { defaultInboxDir, readBridgeOwner, resolveBridgeToken, resolveInboxServe
 import { REQUEST_INSTRUCTIONS, REQUEST_TOOLS } from "./request-tools.mjs";
 import { WORK_INSTRUCTIONS, WORK_TOOLS } from "./work-tools.mjs";
 import { REPLY_INSTRUCTIONS, REPLY_TOOLS } from "./reply-tools.mjs";
+import { REVIEWER_TOOLS } from "./reviewer-tools.mjs";
 import { READ_ONLY_INBOX_TOOLS } from "./pre-review.mjs";
 import { DESKTOP_CLIENT, DESKTOP_SERVER_INSTRUCTIONS } from "./clients.mjs";
 
@@ -236,7 +237,7 @@ export function createInboxMcpHandler(opts = {}, deps = {}) {
   // the read tools only: a tool that sends, decides, answers, acknowledges,
   // proposes or confirms is neither listed nor callable.
   const readOnly = opts.readOnly === true;
-  const allTools = [...TOOLS, ...WORK_TOOLS, ...REPLY_TOOLS, ...REQUEST_TOOLS].filter(
+  const allTools = [...TOOLS, ...WORK_TOOLS, ...REPLY_TOOLS, ...REQUEST_TOOLS, ...REVIEWER_TOOLS].filter(
     (tool) => !readOnly || READ_ONLY_INBOX_TOOLS.includes(tool.name),
   );
   const toolsByName = new Map(allTools.map((tool) => [tool.name, tool]));
