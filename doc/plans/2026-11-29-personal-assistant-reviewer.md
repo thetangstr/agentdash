@@ -38,3 +38,12 @@ gets a new round id. Existing human acceptance/approval endpoints are unchanged.
 The HQ pilot is separate from source completion and requires independently
 reviewed exact commits and the existing HQ safety gates. No release or customer
 changes are authorized by this implementation plan.
+
+Review follow-up: acceptance covers every submitted native document product
+(`ready_for_review`, `approved`, `changes_requested`), including exact immutable
+revision/body/creator witnesses. Unsupported or unresolved submitted evidence
+stays visible and prevents acceptance; return/await-evidence remain usable.
+The issue update lock plus immediate work-product issue FK serializes new
+submissions with acceptance; existing products/revisions retain share locks.
+Products submitted after commit are outside that acceptance and invalidate the
+goal projection's exact live submitted-set match.

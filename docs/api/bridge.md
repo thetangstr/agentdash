@@ -36,6 +36,17 @@ the scoped decision but a transcript never supplies approval. Only accept with
 known independent artifact provenance can complete a review stage. Later human
 approval stages and every existing approval gate remain intact.
 
+The supported review evidence scope is native `document` work products with
+status `ready_for_review`, `approved`, or `changes_requested`. Every submitted
+product must explicitly bind a same-issue document through `metadata.documentKey`
+and resolve to its exact stored revision, body, number and independent creator.
+Unsubmitted drafts and unbound task briefs remain context. The snapshot lists
+every product's resolution and `evidenceCoverage` counts; unsupported kinds,
+missing bindings/revisions and uncertain or self-authored provenance prevent
+`accept`, while `return` and `await_evidence` remain available. Review activity
+pins the entire submitted product ID set so later submissions invalidate its
+completion-evidence projection rather than being counted as already reviewed.
+
 Pickup and review writes are idempotent. Changed reviewers, rounds, criteria or
 evidence, missing/foreign/revoked scope and self-review are refused. Legacy
 reviews receive a round identity when explicitly delegated; ordinary undelegated

@@ -51,6 +51,94 @@ describe("bound assistant review HTTP with PostgreSQL", () => {
   async function confirm(f:F,token:string) {return request(app).post("/api/bridge/reviews/confirm").set(f.assistant).send({token});}
   async function counts(f:F) { return { issue:(await db.select().from(issues).where(eq(issues.id,f.issue.id)))[0],comments:await db.select().from(issueComments).where(eq(issueComments.issueId,f.issue.id)),decisions:await db.select().from(issueExecutionDecisions).where(eq(issueExecutionDecisions.issueId,f.issue.id)) }; }
 
+  async function secondDeliverable(f:F) {
+    const [doc] = await db.insert(documents).values({companyId:f.company.id,latestBody:"Second result",createdByAgentId:f.agent.id,updatedByAgentId:f.agent.id}).returning();
+    const [revision] = await db.insert(documentRevisions).values({companyId:f.company.id,documentId:doc.id,revisionNumber:1,body:doc.latestBody,createdByAgentId:f.agent.id}).returning();
+    await db.update(documents).set({latestRevisionId:revision.id}).where(eq(documents.id,doc.id));
+    await db.insert(issueDocuments).values({companyId:f.company.id,issueId:f.issue.id,documentId:doc.id,key:"second"});
+    const [product] = await db.insert(issueWorkProducts).values({companyId:f.company.id,issueId:f.issue.id,type:"document",provider:"agentdash",title:"Second result",status:"ready_for_review",metadata:{documentKey:"second"}}).returning();
+    return {doc,revision,product};
+  }
+
+  it.each([
+    ["missing document key", "missing_document_key"],
+    ["unmatched document key", "unmatched_document_key"],
+    ["unsupported submitted kind", "unsupported_type"],
+    ["missing revision", "missing_revision"],
+    ["nonexistent revision", "missing_revision"],
+    ["unknown revision creator", "unknown_creator"],
+    ["reviewer-authored revision", "self_authored"],
+    ["revision body mismatch", "revision_mismatch"],
+    ["revision number mismatch", "revision_mismatch"],
+  ])("does not hide %s beside a valid submitted document",async (kind,reason)=>{
+    const f=await fixture(),second=await secondDeliverable(f);
+    if(kind==="missing document key")await db.update(issueWorkProducts).set({metadata:{}}).where(eq(issueWorkProducts.id,second.product.id));
+    if(kind==="unmatched document key")await db.update(issueWorkProducts).set({metadata:{documentKey:"absent"}}).where(eq(issueWorkProducts.id,second.product.id));
+    if(kind==="unsupported submitted kind")await db.update(issueWorkProducts).set({type:"pull_request",status:"approved",metadata:{documentKey:"result"}}).where(eq(issueWorkProducts.id,second.product.id));
+    if(kind==="missing revision")await db.update(documents).set({latestRevisionId:null}).where(eq(documents.id,second.doc.id));
+    if(kind==="nonexistent revision")await db.update(documents).set({latestRevisionId:randomUUID()}).where(eq(documents.id,second.doc.id));
+    if(kind==="unknown revision creator")await db.update(documentRevisions).set({createdByAgentId:null}).where(eq(documentRevisions.id,second.revision.id));
+    if(kind==="reviewer-authored revision")await db.update(documentRevisions).set({createdByAgentId:null,createdByUserId:f.userId}).where(eq(documentRevisions.id,second.revision.id));
+    if(kind==="revision body mismatch")await db.update(documentRevisions).set({body:"Different immutable result"}).where(eq(documentRevisions.id,second.revision.id));
+    if(kind==="revision number mismatch")await db.update(documentRevisions).set({revisionNumber:2}).where(eq(documentRevisions.id,second.revision.id));
+    const d=await grant(f),pick=await request(app).post("/api/bridge/reviews/pickup").set(f.assistant).send({delegationId:d.id});expect(pick.status).toBe(200);
+    const body={delegationId:d.id,outcome:"accept",note:"Cannot accept an incomplete evidence set",snapshotDigest:pick.body.snapshot.digest};
+    expect((await request(app).post("/api/bridge/reviews/propose").set(f.assistant).send(body)).status).toBe(409);
+    const proposed=await request(app).post("/api/bridge/reviews/propose").set(f.assistant).send({...body,outcome:"await_evidence"});expect(proposed.status).toBe(200);
+    expect(proposed.body.readback.snapshot.evidenceCoverage).toEqual({submitted:2,verified:1,unresolved:1});
+    expect(proposed.body.readback.snapshot.evidence).toEqual(expect.arrayContaining([expect.objectContaining({id:second.product.id,resolution:reason})]));
+    expect((await confirm(f,proposed.body.handle)).status).toBe(200);
+    const state=await counts(f);expect(state.issue.status).toBe("in_review");expect(state.decisions).toHaveLength(0);expect(runtime.wakeup).not.toHaveBeenCalled();
+    const [audit]=await db.select().from(activityLog).where(and(eq(activityLog.entityId,f.issue.id),eq(activityLog.action,"issue.assistant_reviewed")));
+    expect(audit.details).toMatchObject({review:{independent:false,evidenceCoverage:{submitted:2,verified:1,unresolved:1}}});
+  });
+
+  it("accepts the entire supported submitted set without treating the owner's brief as a deliverable",async()=>{
+    const f=await fixture(),second=await secondDeliverable(f);
+    const [brief]=await db.insert(documents).values({companyId:f.company.id,latestBody:"Owner's task brief",createdByUserId:f.userId,updatedByUserId:f.userId}).returning();
+    await db.insert(issueDocuments).values({companyId:f.company.id,issueId:f.issue.id,documentId:brief.id,key:"brief"});
+    await db.insert(issueWorkProducts).values({companyId:f.company.id,issueId:f.issue.id,type:"pull_request",provider:"fixture",title:"Unsubmitted draft",status:"draft"});
+    const {p}=await prepare(f);expect(p.readback.snapshot.evidenceCoverage).toEqual({submitted:2,verified:2,unresolved:0});
+    expect(p.readback.snapshot.documents.map((doc:{documentId:string})=>doc.documentId).sort()).toEqual([f.doc.id,second.doc.id].sort());
+    expect((await confirm(f,p.handle)).status).toBe(200);expect((await counts(f)).issue.status).toBe("done");
+    const [audit]=await db.select().from(activityLog).where(and(eq(activityLog.entityId,f.issue.id),eq(activityLog.action,"issue.assistant_reviewed")));
+    expect((audit.details as {review:{workProductIds:string[]}}).review.workProductIds).toHaveLength(2);
+  });
+
+  it("returns incomplete submitted evidence without claiming independent acceptance",async()=>{
+    const f=await fixture();await db.insert(issueWorkProducts).values({companyId:f.company.id,issueId:f.issue.id,type:"link",provider:"fixture",title:"Unverified link",status:"changes_requested"});
+    const {p}=await prepare(f,"return");expect(p.readback.snapshot.evidenceCoverage.unresolved).toBe(1);
+    expect((await confirm(f,p.handle)).status).toBe(200);expect((await counts(f)).issue.status).toBe("in_progress");expect(runtime.wakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a submitted evidence insertion committed after readback",async()=>{
+    const f=await fixture(),{p}=await prepare(f);await secondDeliverable(f);
+    expect((await confirm(f,p.handle)).status).toBe(409);expect((await counts(f)).decisions).toHaveLength(0);expect(runtime.wakeup).not.toHaveBeenCalled();
+  });
+
+  it("serializes a late submitted insert behind confirmation through the immediate issue FK",async()=>{
+    const f=await fixture(),{p}=await prepare(f),gate=19731129;
+    let release!:()=>void,ready!:()=>void;
+    const held=new Promise<void>(resolve=>{ready=resolve}),go=new Promise<void>(resolve=>{release=resolve});
+    const holder=db.transaction(async tx=>{await tx.execute(sql`select pg_advisory_xact_lock(${gate}::bigint)`);ready();await go;});
+    await held;
+    await db.execute(sql.raw(`CREATE FUNCTION pause_review_evidence_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action = 'issue.assistant_reviewed' THEN PERFORM pg_advisory_xact_lock(${gate}); END IF; RETURN NEW; END $$`));
+    await db.execute(sql.raw("CREATE TRIGGER pause_review_evidence_test BEFORE INSERT ON activity_log FOR EACH ROW EXECUTE FUNCTION pause_review_evidence_test()"));
+    const pending=confirm(f,p.handle).then(result=>result);
+    let insertion:Promise<unknown>|undefined;
+    try {
+      let confirmPid=0;
+      await vi.waitFor(async()=>{const rows=await db.execute(sql`select pid from pg_locks where locktype='advisory' and objid=${gate} and not granted`);expect(rows).toHaveLength(1);confirmPid=Number(rows[0].pid);},{timeout:4000,interval:10});
+      let writerPid=0;
+      insertion=db.transaction(async tx=>{const rows=await tx.execute(sql`select pg_backend_pid() as pid`);writerPid=Number(rows[0].pid);await tx.insert(issueWorkProducts).values({companyId:f.company.id,issueId:f.issue.id,type:"link",provider:"fixture",title:"Late evidence",status:"ready_for_review"});});
+      await vi.waitFor(async()=>{expect(writerPid).toBeGreaterThan(0);const rows=await db.execute(sql`select pg_blocking_pids(${writerPid}) as blockers`);expect(rows[0].blockers).toContain(confirmPid);},{timeout:4000,interval:10});
+      release();await holder;expect((await pending).status).toBe(200);await insertion;
+      const [audit]=await db.select().from(activityLog).where(and(eq(activityLog.entityId,f.issue.id),eq(activityLog.action,"issue.assistant_reviewed")));
+      expect((audit.details as {review:{workProductIds:string[]}}).review.workProductIds).toHaveLength(1);
+      expect(await db.select().from(issueWorkProducts).where(eq(issueWorkProducts.issueId,f.issue.id))).toHaveLength(2);
+    } finally {release();await holder;await pending;await insertion;await db.execute(sql.raw("DROP TRIGGER pause_review_evidence_test ON activity_log; DROP FUNCTION pause_review_evidence_test()"));}
+  });
+
   it("idempotently grants and picks up legacy review without a profile or agent steward",async()=>{
     const f=await fixture(),d=await grant(f); expect((await grant(f)).id).toBe(d.id);
     const r=await Promise.all([1,2].map(()=>request(app).post("/api/bridge/reviews/pickup").set(f.assistant).send({delegationId:d.id})));

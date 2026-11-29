@@ -1,9 +1,9 @@
 // AgentDash: scoped assistant review reuses the bridge credential, exact readback
 // handles, and canonical execution-policy PATCH acceptance. It cannot approve.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { assistantReviewerDelegations, authUsers, bridgeEndpoints, companies, companyMemberships, documents, featureFlags, issueDocuments, issues, issueWorkProducts, projectAccess, projects, stewardInboxActionHandles } from "@paperclipai/db";
+import { assistantReviewerDelegations, authUsers, bridgeEndpoints, companies, companyMemberships, documentRevisions, documents, featureFlags, issueDocuments, issues, issueWorkProducts, projectAccess, projects, stewardInboxActionHandles } from "@paperclipai/db";
 import { FEATURE_FLAG_KEYS, definitionOfDoneSchema } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { insertActivity, publishActivity } from "./activity-log.js";
@@ -22,7 +22,8 @@ type Delegation = typeof assistantReviewerDelegations.$inferSelect;
 type Runtime = Pick<ReturnType<typeof heartbeatService>, "wakeup" | "cancelRun" | "reportRunActivity">;
 type OwnerProof = ReturnType<typeof currentBoardIdentity>;
 export type AssistantReviewOutcome = "accept" | "return" | "await_evidence";
-type ReviewPin = { digest: string; roundId: string; stageId: string; criteria: unknown; documents: Array<{ documentId: string; key: string; revisionId: string | null; revision: number; sha256: string; authorAgentId: string | null; authorUserId: string | null }>; evidence: Array<{ id: string; status: string; metadata: unknown }> };
+type EvidenceResolution = "not_submitted" | "verified" | "unsupported_type" | "missing_document_key" | "unmatched_document_key" | "missing_revision" | "revision_mismatch" | "unknown_creator" | "self_authored";
+type ReviewPin = { digest: string; roundId: string; stageId: string; criteria: unknown; documents: Array<{ documentId: string; key: string; revisionId: string | null; revision: number; sha256: string; authorAgentId: string | null; authorUserId: string | null }>; evidence: Array<{ id: string; type: string; status: string; metadata: unknown; submitted: boolean; documentKey: string | null; resolution: EvidenceResolution }>; evidenceCoverage: { submitted: number; verified: number; unresolved: number } };
 type ReviewProposal = { delegationId: string; issueId: string; outcome: AssistantReviewOutcome; note: string; pin: ReviewPin; receipt?: Record<string, unknown> };
 
 export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
@@ -80,16 +81,50 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
     const docs = await (lock ? docQuery.for("share") : docQuery);
     const productQuery = executor.select().from(issueWorkProducts).where(and(eq(issueWorkProducts.issueId, issue.id), eq(issueWorkProducts.companyId, issue.companyId))).orderBy(issueWorkProducts.id);
     const products = await (lock ? productQuery.for("share") : productQuery);
-    // Deliverables identify their documents explicitly. A task brief written by
-    // its requester is context, not an artifact authored by that reviewer.
-    const artifactKeys = new Set(products.filter(product => ["ready_for_review", "approved", "changes_requested"].includes(product.status))
-      .map(product => (product.metadata as { documentKey?: string } | null)?.documentKey).filter(Boolean));
-    const artifacts = docs.filter(doc => artifactKeys.has(doc.key));
-    const documentPins = artifacts.map(({ body, ...doc }) => ({ ...doc, sha256: createHash("sha256").update(body).digest("hex") }));
+    const revisionIds = docs.flatMap(doc => doc.revisionId ? [doc.revisionId] : []);
+    const revisionQuery = executor.select().from(documentRevisions).where(and(eq(documentRevisions.companyId, issue.companyId), inArray(documentRevisions.id, revisionIds)));
+    const revisions = revisionIds.length ? await (lock ? revisionQuery.for("share") : revisionQuery) : [];
+    const documentPins: ReviewPin["documents"] = [];
+    // All submitted products remain visible, including unsupported/unbound
+    // evidence. A requester-authored brief is context unless submitted as a
+    // deliverable. Only native document revisions can establish independence.
+    const evidence = products.map(product => {
+      const submitted = ["ready_for_review", "approved", "changes_requested"].includes(product.status);
+      const key = (product.metadata as { documentKey?: unknown } | null)?.documentKey;
+      const documentKey = typeof key === "string" && key.trim() ? key : null;
+      let resolution: EvidenceResolution = "not_submitted";
+      if (submitted) {
+        const doc = docs.find(candidate => candidate.key === documentKey);
+        const revision = doc && revisions.find(candidate => candidate.id === doc.revisionId && candidate.documentId === doc.documentId);
+        if (product.type !== "document") resolution = "unsupported_type";
+        else if (!documentKey) resolution = "missing_document_key";
+        else if (!doc) resolution = "unmatched_document_key";
+        else if (!revision) resolution = "missing_revision";
+        else if (revision.createdByUserId === delegation.delegatorUserId || doc.authorUserId === delegation.delegatorUserId) resolution = "self_authored";
+        else if (Boolean(revision.createdByAgentId) === Boolean(revision.createdByUserId) || Boolean(doc.authorAgentId) === Boolean(doc.authorUserId)) resolution = "unknown_creator";
+        else if (revision.body !== doc.body || revision.revisionNumber !== doc.revision || revision.createdByAgentId !== doc.authorAgentId || revision.createdByUserId !== doc.authorUserId) resolution = "revision_mismatch";
+        else {
+          resolution = "verified";
+          if (!documentPins.some(pin => pin.documentId === doc.documentId)) {
+            documentPins.push({documentId:doc.documentId,key:doc.key,revisionId:revision.id,revision:revision.revisionNumber,sha256:createHash("sha256").update(revision.body).digest("hex"),authorAgentId:revision.createdByAgentId,authorUserId:revision.createdByUserId});
+          }
+        }
+      }
+      return { id:product.id, type:product.type, status:product.status, metadata:product.metadata, submitted, documentKey, resolution };
+    });
+    documentPins.sort((a,b) => a.key.localeCompare(b.key));
+    const submitted = evidence.filter(item => item.submitted);
+    const verified = submitted.filter(item => item.resolution === "verified").length;
+    const evidenceCoverage = { submitted:submitted.length, verified, unresolved:submitted.length - verified };
     const criteria = { definitionOfDone: issue.definitionOfDone, reviewRequest: state.reviewRequest };
-    const evidence = products.map(product => ({ id: product.id, status: product.status, metadata: product.metadata }));
-    const value = { roundId: state.reviewRoundId, stageId: delegation.stageId, criteria, documents: documentPins, evidence };
+    const value = { roundId: state.reviewRoundId, stageId: delegation.stageId, criteria, documents: documentPins, evidence, evidenceCoverage };
     return { ...value, digest: digestIssueIntentFacts({ ...value, policy: issue.executionPolicy, state, title: issue.title, description: issue.description, contextHeads: docs.map(({body, ...doc}) => ({...doc, sha256: createHash("sha256").update(body).digest("hex")})), products }) };
+  }
+
+  function assertAcceptable(issue: Issue, snapshot: ReviewPin) {
+    if (!definitionOfDoneSchema.safeParse(issue.definitionOfDone).success || snapshot.evidenceCoverage.submitted === 0 || snapshot.evidenceCoverage.unresolved !== 0) {
+      throw conflict("Acceptance requires criteria and independently authored current native document revisions for every submitted deliverable; request evidence instead");
+    }
   }
 
   async function scoped(executor: Db, endpointId: string, delegationId: string, lock = false) {
@@ -207,8 +242,7 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
     const issue = await visible(db, endpointId, delegation.issueId);
     const snapshot = await pin(db, issue, delegation);
     if (snapshot.digest !== expectedDigest || delegation.pickedUpRoundId !== snapshot.roundId) throw conflict("Pick up and read the exact current review before proposing a verdict");
-    const independentEvidence = snapshot.documents.length > 0 && snapshot.documents.every(doc => Boolean(doc.authorAgentId || doc.authorUserId) && doc.authorUserId !== ep.userId && Boolean(doc.revisionId));
-    if (outcome === "accept" && (!definitionOfDoneSchema.safeParse(issue.definitionOfDone).success || !independentEvidence)) throw conflict("Acceptance requires criteria and independently authored current deliverable revisions; request evidence instead");
+    if (outcome === "accept") assertAcceptable(issue, snapshot);
     const token = randomBytes(32).toString("base64url");
     const payload: ReviewProposal = { delegationId, issueId: issue.id, outcome, note: note.trim(), pin: snapshot };
     await db.insert(stewardInboxActionHandles).values({ token, companyId: ep.companyId, bridgeEndpointId: ep.id, actorUserId: ep.userId, kind: HANDLE_KIND, payload: payload as unknown as Record<string, unknown>, expiresAt: new Date(Date.now() + 15 * 60_000) });
@@ -238,6 +272,7 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
       await visible(executor, endpointId, issue.id, true);
       const snapshot = await pin(executor, issue, delegation, true);
       if (snapshot.digest !== payload.pin.digest || snapshot.roundId !== payload.pin.roundId) throw conflict("Review revision, criteria, evidence or round changed; read and propose again");
+      if (payload.outcome === "accept") assertAcceptable(issue, snapshot);
       if (handle.expiresAt.getTime() <= Date.now()) throw conflict("Review confirmation expired");
       const provenance = { delegationId: delegation.id, assistantPrincipal: { kind: "bridge_endpoint", id: ep.id }, delegatorUserId: delegation.delegatorUserId, reviewed: snapshot, outcome: payload.outcome, humanJudgment: false };
       const context: IssuePatchContext = {
@@ -249,6 +284,7 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
           const live = await scoped(reader as Db, endpointId, delegation.id);
           const next = await pin(reader as Db, current, live.delegation);
           if (next.digest !== snapshot.digest) throw conflict("Review changed during acceptance");
+          if (payload.outcome === "accept") assertAcceptable(current, next);
         },
         validateResume: async () => { throw forbidden("Review delegation cannot resume work"); },
         validateAssignment: async () => { throw forbidden("Review delegation cannot assign work"); },
@@ -260,7 +296,7 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
         review: { version: 1, companyId: ep.companyId, issueId: issue.id, roundId: snapshot.roundId, stageId: snapshot.stageId, outcome: payload.outcome,
           criteriaDigest: definitionOfDoneSchema.safeParse(issue.definitionOfDone).success ? createHash("sha256").update(JSON.stringify(definitionOfDoneSchema.parse(issue.definitionOfDone))).digest("hex") : null,
           documents: snapshot.documents.map(doc => ({ documentId: doc.documentId, documentKey: doc.key, revisionId: doc.revisionId, revisionNumber: doc.revision, sha256: doc.sha256, revisionCreator: { agentId: doc.authorAgentId, userId: doc.authorUserId } })),
-          workProductIds: snapshot.evidence.map(item => item.id), assistantPrincipal: { kind: "bridge_endpoint", id: ep.id }, delegatorUserId: ep.userId,
+          workProductIds: snapshot.evidence.filter(item => item.submitted).map(item => item.id), evidenceCoverage: snapshot.evidenceCoverage, assistantPrincipal: { kind: "bridge_endpoint", id: ep.id }, delegatorUserId: ep.userId,
           independent: payload.outcome === "accept", humanJudgment: false, decisionId: result.decisionId, mutationId: result.mutationId },
       } });
       const [spent] = await tx.update(stewardInboxActionHandles).set({ consumedAt: new Date(), payload: { ...payload, receipt: result } as unknown as Record<string, unknown> }).where(and(eq(stewardInboxActionHandles.id, handle.id), isNull(stewardInboxActionHandles.consumedAt), gt(stewardInboxActionHandles.expiresAt, new Date()))).returning({ id: stewardInboxActionHandles.id });
