@@ -1107,6 +1107,7 @@
       "title": "Bridge",
       "summary": "How an enrolled machine claims a task, returns its result, or declines it.",
       "headings": [
+        "Scoped personal assistant review",
         "Who may call it",
         "Getting an endpoint token",
         "Which client calls these routes",
@@ -1115,7 +1116,7 @@
         "Decline a task",
         "Everything else"
       ],
-      "firstParagraph": "The bridge lets agents hand work to a person's own machine. The machine asks for the next task, does it locally, and answers with a result or a refusal. The server never connects to the machine."
+      "firstParagraph": "The issue dashboard lets the current human reviewer delegate one issue's review stage to their approved personal assistant endpoint, and revoke that delegation. The endpoint must already belong to that human and company, be approved and live, carry bridge:work, and have the…"
     },
     {
       "slug": "api/mcp",
@@ -1289,7 +1290,7 @@
         "workforce",
         "zk-permission-proofs"
       ],
-      "firstParagraph": "Measured: 697 routes in 94 route files under server/src/routes/, counted by scripts/docs/generate-route-index.mjs from each router.( call and resolved against the mounts in server/src/app.ts. Route-list digest ae801921510b; it changes exactly when a route is added, removed,…"
+      "firstParagraph": "Measured: 704 routes in 94 route files under server/src/routes/, counted by scripts/docs/generate-route-index.mjs from each router.( call and resolved against the mounts in server/src/app.ts. Route-list digest 3ea008f72a13; it changes exactly when a route is added, removed,…"
     },
     {
       "slug": "mcp/overview",
@@ -1527,6 +1528,10 @@
       "title": "Bridge tools",
       "summary": "The tools a bridge endpoint token gets: the local end of the agent bridge and the steward inbox.",
       "headings": [
+        "reviewinbox",
+        "reviewpickup",
+        "reviewpropose",
+        "reviewconfirm",
         "bridgenexttask",
         "inboxsync",
         "inboxagents",
@@ -1537,7 +1542,7 @@
         "inboxanswer",
         "bridgesubmitresult"
       ],
-      "firstParagraph": "9 tools — measured: the length of the tools/list response. Source: buildToolSurface in packages/mcp-server/src/index.ts, which returns these for any credential isControlPlaneCredential (src/config.ts) rejects, whatever the toolset except human; the tools are defined in…"
+      "firstParagraph": "13 tools — measured: the length of the tools/list response. Source: buildToolSurface in packages/mcp-server/src/index.ts, which returns these for any credential isControlPlaneCredential (src/config.ts) rejects, whatever the toolset except human; the tools are defined in…"
     },
     {
       "slug": "cli/agentdash-connect",

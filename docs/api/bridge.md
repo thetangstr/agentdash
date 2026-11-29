@@ -3,6 +3,70 @@ title: Bridge
 summary: How an enrolled machine claims a task, returns its result, or declines it.
 ---
 
+## Scoped personal assistant review
+
+The issue dashboard lets the current human reviewer delegate one issue's **review
+stage** to their approved personal assistant endpoint, and revoke that delegation.
+The endpoint must already belong to that human and company, be approved and live,
+carry `bridge:work`, and have the existing co-worker bridge company flag enabled.
+The feature has no company profile exception and does not enable enrollment or
+broaden an endpoint's other permissions. Accounts without an eligible enrolled
+endpoint must complete their existing enrollment process first.
+
+The owner routes are `GET`/`POST
+/api/companies/:companyId/issues/:issueId/reviewer-delegations` and `POST
+/api/companies/:companyId/issues/:issueId/reviewer-delegations/:delegationId/revoke`.
+Creation takes `{ endpointId }` and requires the current direct-human credential
+and active membership again inside the write transaction. A requester's task
+brief is context; authorship is checked on the exact deliverable revisions.
+
+The bridge review tools use the same endpoint credential:
+
+| Tool | POST route | Payload |
+|---|---|---|
+| `review_inbox` | `/api/bridge/reviews/inbox` | `{}` |
+| `review_pickup` | `/api/bridge/reviews/pickup` | `{ delegationId }` |
+| `review_propose` | `/api/bridge/reviews/propose` | `{ delegationId, outcome, note, snapshotDigest }` |
+| `review_confirm` | `/api/bridge/reviews/confirm` | `{ token }` |
+
+Outcomes are `accept`, `return`, and `await_evidence`. Propose reads back the exact
+round, criteria, document revisions, hashes and verdict; confirm requires the
+person's explicit yes to that exact readback. Conversation or voice can present
+the scoped decision but a transcript never supplies approval. Only accept with
+known independent artifact provenance can complete a review stage. Later human
+approval stages and every existing approval gate remain intact.
+
+The supported review evidence scope is native `document` work products with
+status `ready_for_review`, `approved`, or `changes_requested`. Every submitted
+product must explicitly bind a same-issue document through `metadata.documentKey`
+and resolve to its exact stored revision, body, number and independent creator.
+Unsubmitted drafts and unbound task briefs remain context. The snapshot lists
+every product's resolution and `evidenceCoverage` counts; unsupported kinds,
+missing bindings/revisions and uncertain or self-authored provenance prevent
+`accept`, while `return` and `await_evidence` remain available. Review activity
+pins the entire submitted product ID set so later submissions invalidate its
+completion-evidence projection rather than being counted as already reviewed.
+
+Pickup and review writes are idempotent. Changed reviewers, rounds, criteria or
+evidence, missing/foreign/revoked scope and self-review are refused. Legacy
+reviews receive a round identity when explicitly delegated; ordinary undelegated
+work keeps its existing behavior. If the configured human reviewer changes while
+the stage ID stays the same, the new current reviewer can explicitly delegate to
+their own approved endpoint. That transaction revokes the former human's obsolete
+scope with a `reviewer_replaced` audit reason and creates a separate delegation;
+old readbacks cannot be replayed. Changing endpoints for the same human still
+requires an explicit revoke first. A server-origin `issue.assistant_reviewed`
+activity stores exact criteria and deliverable pins, assistant principal and
+delegator separately, with `humanJudgment: false`.
+
+Routing and pickup persist transactionally. The existing canonical post-commit
+wake dispatcher does not promise crash-safe exactly-once wake recovery: if the
+process stops after commit before dispatch, inspect the issue and receipt before
+resuming through its supported workflow. A repeated confirmation never repeats
+the mutation or wake. This change does not upgrade an installed connector or HQ;
+its tool advertisement and deployment must be verified separately.
+
+
 The bridge lets agents hand work to a person's own machine. The machine asks for the next task, does it locally, and answers with a result or a refusal. The server never connects to the machine.
 
 **Source:** `server/src/routes/bridge.ts` · **In the reference:** [Bridge](/api/reference#tag/bridge)

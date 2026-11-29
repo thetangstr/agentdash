@@ -17,6 +17,9 @@ import { stewardWorkReplyService } from "../services/steward-work-reply.js";
 import { stewardRequestsService } from "../services/steward-requests.js";
 import { BRIDGE_HANDLE_HEADER, bridgeStagedFilesService } from "../services/bridge-staged-files.js";
 import { bridgeEndpointSelfService } from "../services/bridge-endpoint-self.js";
+import { personalAssistantReviewerService } from "../services/personal-assistant-reviewer.js";
+import { currentBoardIdentity } from "../services/current-board-identity.js";
+import { assertIssueIdVisible } from "./visibility.js";
 import type { StorageService } from "../storage/types.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -113,6 +116,52 @@ export function bridgeRoutes(
   });
   const requests = stewardRequestsService(db, { runtime: options.issueRuntime ?? heartbeat });
   const stagedFiles = bridgeStagedFilesService(db, { storage: options.storage });
+  const assistantReview = personalAssistantReviewerService(db, options.issueRuntime ?? heartbeat);
+
+  // AgentDash: generic issue review delegation. Existing bridge membership,
+  // capability and company flag gates remain; no product-profile exception.
+  router.get("/companies/:companyId/issues/:issueId/reviewer-delegations", async (req, res) => {
+    const companyId = requireUuid(req.params.companyId, "companyId");
+    const issueId = requireUuid(req.params.issueId, "issueId");
+    assertCompanyAccess(req, companyId);
+    const userId = requireBoardUser(req);
+    await assertIssueIdVisible(db, req, issueId);
+    res.json(await assistantReview.listForOwner(companyId, issueId, userId));
+  });
+  router.post("/companies/:companyId/issues/:issueId/reviewer-delegations", async (req, res) => {
+    const companyId = requireUuid(req.params.companyId, "companyId");
+    const issueId = requireUuid(req.params.issueId, "issueId");
+    assertCompanyAccess(req, companyId);
+    const userId = requireBoardUser(req);
+    if (req.actor.source === "assistant_grant") throw forbidden("The human reviewer must explicitly delegate on the dashboard");
+    await assertIssueIdVisible(db, req, issueId);
+    res.status(201).json(await assistantReview.delegate(companyId, issueId, userId, requireUuid(req.body?.endpointId, "endpointId"), currentBoardIdentity(req)));
+  });
+  router.post("/companies/:companyId/issues/:issueId/reviewer-delegations/:delegationId/revoke", async (req, res) => {
+    const companyId = requireUuid(req.params.companyId, "companyId");
+    const issueId = requireUuid(req.params.issueId, "issueId");
+    assertCompanyAccess(req, companyId);
+    const userId = requireBoardUser(req);
+    if (req.actor.source === "assistant_grant") throw forbidden("The human reviewer must revoke on the dashboard");
+    await assertIssueIdVisible(db, req, issueId);
+    res.json(await assistantReview.revoke(companyId, issueId, userId, requireUuid(req.params.delegationId, "delegationId"), currentBoardIdentity(req)));
+  });
+  router.post("/bridge/reviews/inbox", async (req, res) => {
+    res.json(await assistantReview.inbox(requireEndpoint(req).endpointId));
+  });
+  router.post("/bridge/reviews/pickup", async (req, res) => {
+    res.json(await assistantReview.pickup(requireEndpoint(req).endpointId, requireUuid(req.body?.delegationId, "delegationId")));
+  });
+  router.post("/bridge/reviews/propose", async (req, res) => {
+    const body = z.object({ delegationId: z.guid(), outcome: z.enum(["accept", "return", "await_evidence"]), note: z.string().trim().min(1).max(4000), snapshotDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(req.body);
+    if (!body.success) throw badRequest("Invalid review proposal");
+    res.json(await assistantReview.propose(requireEndpoint(req).endpointId, body.data.delegationId, body.data.outcome, body.data.note, body.data.snapshotDigest));
+  });
+  router.post("/bridge/reviews/confirm", async (req, res) => {
+    const token = z.string().min(20).max(100).safeParse(req.body?.token);
+    if (!token.success) throw badRequest("A review confirmation token is required");
+    res.json(await assistantReview.confirm(requireEndpoint(req).endpointId, token.data));
+  });
   const endpointSelf = bridgeEndpointSelfService(db);
 
   /** One multipart file into memory, at most `limit` bytes; the existing upload path's shape. */

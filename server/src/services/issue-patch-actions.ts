@@ -36,6 +36,8 @@ export type IssuePatchSnapshot = {
   interruptRunId: string | null; statusCancelRunIds: string[]; mentionedIds: string[]; confirmationIds: string[]; blockedByIds: string[]
 };
 export interface IssuePatchContext extends Omit<IssueCommentContext, "intent" | "validate" | "expectedSnapshot"> {
+  /** Server-owned provenance for a scoped bridge review, never a PATCH field. */
+  reviewProvenance?: Record<string, unknown>;
   intent: Intent;
   decisionId?: string;
   // Private planner provenance: the same normalized ID is never re-resolved
@@ -624,14 +626,16 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
       explicitMoveToTodoRequested, effectiveMoveToTodoRequested, isClosed, isBlocked, hasUnresolvedFirstClassBlockers, previousExecutionPolicy, nextExecutionPolicy
     };
   }
-  async function accept(context: IssuePatchContext) {
+  // A composed bridge review owns the outer transaction. Effects stay bound to
+  // the root Db and are dispatched only after that outer transaction commits.
+  async function accept(context: IssuePatchContext, outerTransaction?: Db) {
     const mutationId = randomUUID();
     const publications: ActivityPublication[] = [];
     let readyToCommit = false;
     let commentId: string | null = null;
     let acceptedDecisionId: string | null = null;
     try {
-      return await db.transaction(async tx => {
+      const apply = async (tx: Db) => {
         const [company] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, context.companyId)).for("no key update");
         if (!company) throw notFound("Issue not found");
         const [preflight] = await tx.select().from(issues).where(and(eq(issues.id, context.issueId), eq(issues.companyId, company.id)));
@@ -669,7 +673,8 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
           acceptedDecisionId = decisionId;
           await tx.insert(issueExecutionDecisions).values({
             id: decisionId, companyId: issue.companyId, issueId: id,
-            ...transition.decision, actorAgentId: actor.agentId, actorUserId: actor.actorType === "user" ? actor.actorId : null, createdByRunId: actor.runId
+            ...transition.decision, actorAgentId: actor.agentId, actorUserId: actor.actorType === "user" ? actor.actorId : null, createdByRunId: actor.runId,
+            reviewProvenance: context.reviewProvenance ?? null
           });
         }
         if (titleOrDescriptionChanged) {
@@ -1187,7 +1192,8 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
           // A person asking for changes on a delivered result: its comment
           // wake is that person's decision, not a plain comment.
           personRequestedChanges: context.requestChanges === true && humanBoardActor };
-      });
+      };
+      return outerTransaction ? await apply(outerTransaction) : await db.transaction(tx => apply(tx as unknown as Db));
     } catch (error) {
       if (readyToCommit) throw new IssuePatchAcceptanceUncertain({
         mutationId, companyId: context.companyId,

@@ -212,6 +212,8 @@ export interface IssueReviewRequest {
 }
 
 export interface IssueExecutionState {
+  /** Server-owned identity of this review round; legacy states have none. */
+  reviewRoundId?: string | null;
   status: IssueExecutionStateStatus;
   currentStageId: string | null;
   currentStageIndex: number | null;
@@ -261,6 +263,7 @@ export interface IssueAwaitingReview {
 }
 
 export interface IssueExecutionDecision {
+  reviewProvenance?: Record<string, unknown> | null;
   id: string;
   companyId: string;
   issueId: string;

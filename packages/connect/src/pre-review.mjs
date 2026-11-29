@@ -44,6 +44,7 @@ export const PRE_REVIEW_SERVER_NAME = "agentdash-inbox";
  * text; neither changes anything in AgentDash.
  */
 export const READ_ONLY_INBOX_TOOLS = Object.freeze([
+  "review_inbox",
   "inbox_sync",
   "inbox_agents",
   "work_list",
@@ -55,6 +56,9 @@ export const READ_ONLY_INBOX_TOOLS = Object.freeze([
 
 /** Every inbox tool that sends, decides, answers, acknowledges, proposes or confirms. */
 export const WRITE_INBOX_TOOLS = Object.freeze([
+  "review_pickup",
+  "review_propose",
+  "review_confirm",
   "inbox_decide",
   "inbox_answer",
   "inbox_ack",

@@ -62,6 +62,12 @@ describe("advertised tool surface", () => {
     "inbox_confirm",
     // Spends a handle minted for one question to this endpoint's owner.
     "inbox_answer",
+    // Review tools additionally require a current workflow delegation; writes
+    // still spend an exact readback handle rather than the endpoint credential.
+    "review_inbox",
+    "review_pickup",
+    "review_propose",
+    "review_confirm",
   ];
 
   it("offers a bridge endpoint token exactly the tools it can use", () => {

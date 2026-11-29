@@ -116,6 +116,7 @@ export const issueReviewRequestSchema = z.object({
 }).strict();
 
 export const issueExecutionStateSchema = z.object({
+  reviewRoundId: z.string().uuid().nullable().optional(),
   status: z.enum(ISSUE_EXECUTION_STATE_STATUSES),
   currentStageId: z.guid().nullable(),
   currentStageIndex: z.number().int().nonnegative().nullable(),

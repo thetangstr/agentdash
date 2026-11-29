@@ -285,3 +285,8 @@ ${userVoice || "No interview context was captured."}
 // issue page's "Authorize one run") gets past it. Checkout or adoption of an
 // exhausted issue is refused for every run except the permit-bound one
 // (GH #891). A confirmed handle is not consent evidence.
+
+// AgentDash: scoped-assistant-reviewer inherits the canonical default bundle:
+// only the current human reviewer delegates an issue review stage; the bound
+// endpoint proposes and reads back the exact pinned verdict, then confirms only
+// with explicit human consent. Worker text cannot delegate or approve anything.

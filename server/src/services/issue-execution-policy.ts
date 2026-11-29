@@ -223,6 +223,8 @@ function buildPendingState(input: {
   reviewRequest?: IssueExecutionState["reviewRequest"] | null;
 }): IssueExecutionState {
   return {
+    reviewRoundId: input.previous?.status === PENDING_STATUS && input.previous.currentStageId === input.stage.id
+      ? input.previous.reviewRoundId ?? randomUUID() : randomUUID(),
     status: PENDING_STATUS,
     currentStageId: input.stage.id,
     currentStageIndex: input.stageIndex,

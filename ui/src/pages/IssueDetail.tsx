@@ -82,6 +82,7 @@ import { AgentIcon } from "../components/AgentIconPicker";
 import { IssueReferenceActivitySummary } from "../components/IssueReferenceActivitySummary";
 import { IssueRelatedWorkPanel } from "../components/IssueRelatedWorkPanel";
 import { IssueProperties } from "../components/IssueProperties";
+import { AssistantReviewerDelegation } from "../components/AssistantReviewerDelegation";
 import { IssueRunLedger } from "../components/IssueRunLedger";
 import { IssueRecoveryBudgetBanner, recoveryBudgetClearedToastBody } from "../components/IssueRecoveryBudgetBanner";
 import { IssueStartBanner } from "../components/IssueStartBanner";
@@ -3251,6 +3252,7 @@ export function IssueDetail() {
           This issue is hidden
         </div>
       )}
+      <AssistantReviewerDelegation issue={issue} currentUserId={currentUserId} />
       <IssueRecoveryBudgetBanner
         executionState={issue.executionState}
         isClearing={clearRecoveryBudget.isPending}

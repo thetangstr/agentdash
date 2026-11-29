@@ -147,6 +147,7 @@ describe("the pre-review's tool allowlist", () => {
       "Read",
       "Grep",
       "Glob",
+      "mcp__agentdash-inbox__review_inbox",
       "mcp__agentdash-inbox__inbox_sync",
       "mcp__agentdash-inbox__inbox_agents",
       "mcp__agentdash-inbox__work_list",
