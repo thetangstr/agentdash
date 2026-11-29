@@ -3,7 +3,7 @@ title: "Bridge tools"
 summary: "The tools a bridge endpoint token gets: the local end of the agent bridge and the steward inbox."
 ---
 
-> Generated at commit `8f1b669b0` by `scripts/docs/generate-mcp-reference.mjs`.
+> Generated at commit `1fbf7a9a3` by `scripts/docs/generate-mcp-reference.mjs`.
 > Do not edit this page: run `pnpm docs:mcp-reference` instead. CI fails when it is stale.
 
 **9 tools** — measured: the length of the `tools/list` response. Source: `buildToolSurface` in `packages/mcp-server/src/index.ts`, which returns these for any credential `isControlPlaneCredential` (`src/config.ts`) rejects, whatever the toolset except `human`; the tools are defined in `src/bridge.ts`.
@@ -41,6 +41,11 @@ Work out what an instruction means and read it back for confirmation. Changes no
 |---|---|---|---|
 | `kind` | `"assign_work"` \| `"set_cadence"` | yes |  |
 | `items` | array of object | no | For assign_work: who, and what they should do |
+| `items[].goalId` | string \| null | no | Choose a same-company goal/subgoal ID from inbox_agents; null only for explicitly unlinked work. |
+| `items[].goalContribution` | object | no | Explain how this task contributes, or why it is outside the goal tree. Read back the exact choice before confirmation. |
+| `items[].goalContribution.mode` | `"linked"` \| `"unlinked"` | yes |  |
+| `items[].goalContribution.rationale` | string | yes |  |
+| `items[].acceptanceCriteria` | array of string | no | Verifiable completion criteria, read back verbatim. |
 | `items[].agent` | string | yes |  |
 | `items[].work` | string | yes | Short name for the job; becomes the issue title |
 | `items[].description` | string | no | The full brief: context, what done looks like, constraints |

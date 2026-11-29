@@ -165,6 +165,12 @@ describe("heartbeat cancellations", () => {
 
 // AgentDash (c3 copy): closing an issue accepts its deliverable — say so.
 describe("deliverable acceptance", () => {
+  it("describes a whole submitted-work acceptance without implying a business outcome", () => {
+    const details = { reason: "issue_completion_accepted", completionReview: { workProductIds: ["brief", "result"] } };
+    expect(formatActivityVerb("issue.completion_accepted", details)).toBe("accepted the submitted work on");
+    expect(formatIssueActivityAction("issue.completion_accepted", details)).toBe("accepted the submitted work");
+  });
+
   it("reads accepted, not updated, when the reason is issue acceptance", () => {
     const details = { reason: "issue_accepted" };
     expect(formatActivityVerb("issue.work_product_updated", details)).toBe("accepted the deliverable on");
@@ -469,6 +475,7 @@ const SERVER_WRITTEN_ACTIVITY_ACTIONS = [
   "issue.comment.created",
   "issue.comment_added",
   "issue.comment_cancelled",
+  "issue.completion_accepted",
   "issue.created",
   "issue.deleted",
   "issue.document_created",
