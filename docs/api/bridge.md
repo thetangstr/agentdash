@@ -50,7 +50,12 @@ completion-evidence projection rather than being counted as already reviewed.
 Pickup and review writes are idempotent. Changed reviewers, rounds, criteria or
 evidence, missing/foreign/revoked scope and self-review are refused. Legacy
 reviews receive a round identity when explicitly delegated; ordinary undelegated
-work keeps its existing behavior. A server-origin `issue.assistant_reviewed`
+work keeps its existing behavior. If the configured human reviewer changes while
+the stage ID stays the same, the new current reviewer can explicitly delegate to
+their own approved endpoint. That transaction revokes the former human's obsolete
+scope with a `reviewer_replaced` audit reason and creates a separate delegation;
+old readbacks cannot be replayed. Changing endpoints for the same human still
+requires an explicit revoke first. A server-origin `issue.assistant_reviewed`
 activity stores exact criteria and deliverable pins, assistant principal and
 delegator separately, with `humanJudgment: false`.
 

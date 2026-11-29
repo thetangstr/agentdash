@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { activityLog, agents, assistantReviewerDelegations, authUsers, boardApiKeys, bridgeEndpoints, companies, companyMemberships, createDb, documentRevisions, documents, featureFlags, issueComments, issueDocuments, issueExecutionDecisions, issues, issueWorkProducts, stewardInboxActionHandles } from "@paperclipai/db";
 import { FEATURE_FLAG_KEYS } from "@paperclipai/shared";
 import { bridgeRoutes } from "../routes/bridge.js";
+import { issueRoutes } from "../routes/issues.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { hashBearerToken } from "../services/board-auth.js";
@@ -144,6 +145,40 @@ describe("bound assistant review HTTP with PostgreSQL", () => {
     const r=await Promise.all([1,2].map(()=>request(app).post("/api/bridge/reviews/pickup").set(f.assistant).send({delegationId:d.id})));
     expect(r.every(v=>v.status===200)).toBe(true); expect(r.filter(v=>v.body.replayed===false)).toHaveLength(1);
     expect(await db.select().from(activityLog).where(and(eq(activityLog.entityId,f.issue.id),eq(activityLog.action,"issue.review_picked_up")))).toHaveLength(1); expect(runtime.wakeup).not.toHaveBeenCalled();
+  });
+
+  it("lets only the new current reviewer replace superseded scope after a canonical policy change",async()=>{
+    const f=await fixture(true),{p,d}=await prepare(f),nextUser=randomUUID(),nextToken=`pcp_board_${randomUUID()}`,nextBridge=`review-fixture-${randomUUID()}`;
+    await db.insert(authUsers).values({id:nextUser,name:"New reviewer",email:`${nextUser}@test.invalid`,createdAt:new Date(),updatedAt:new Date()});
+    await db.insert(boardApiKeys).values({userId:nextUser,name:"New reviewer",keyHash:hashBearerToken(nextToken),expiresAt:new Date(Date.now()+120_000)});
+    await db.insert(companyMemberships).values({companyId:f.company.id,principalType:"user",principalId:nextUser,membershipRole:"member",status:"active"});
+    const [ep]=await db.insert(bridgeEndpoints).values({companyId:f.company.id,userId:nextUser,label:"New reviewer assistant",tokenHash:hashBearerToken(nextBridge),enrolledAt:new Date(),approvedByUserId:nextUser,capabilities:["bridge:work"]}).returning();
+    const nextOwner={Authorization:`Bearer ${nextToken}`},nextAssistant={Authorization:`Bearer ${nextBridge}`};
+    // Exercise the supported dashboard PATCH, retaining the supplied stage ID.
+    const policyApp=express();policyApp.use(express.json());policyApp.use(actorMiddleware(db,{deploymentMode:"authenticated"}));policyApp.use("/api",issueRoutes(db,{} as never));policyApp.use(errorHandler);
+    const changed=await request(policyApp).patch(`/api/issues/${f.issue.id}`).set(f.owner).send({executionPolicy:{mode:"normal",commentRequired:true,stages:[{id:f.stageId,type:"review",approvalsNeeded:1,participants:[{id:randomUUID(),type:"user",userId:nextUser,agentId:null}]},{id:f.approvalId,type:"approval",approvalsNeeded:1,participants:[{id:randomUUID(),type:"user",userId:f.userId,agentId:null}]}]}});
+    expect(changed.status,JSON.stringify(changed.body)).toBe(200);expect(changed.body.executionState).toMatchObject({currentStageId:f.stageId,currentParticipant:{userId:nextUser}});
+    expect((await request(app).post(f.url).set(f.owner).send({endpointId:f.endpoint.id})).status).toBeGreaterThanOrEqual(400);
+    await db.update(companyMemberships).set({status:"inactive"}).where(and(eq(companyMemberships.companyId,f.company.id),eq(companyMemberships.principalId,f.userId)));
+    const replacement=await request(app).post(f.url).set(nextOwner).send({endpointId:ep.id});expect(replacement.status,JSON.stringify(replacement.body)).toBe(201);
+    expect(replacement.body).toMatchObject({delegatorUserId:nextUser,bridgeEndpointId:ep.id,stageId:f.stageId});expect(replacement.body.id).not.toBe(d.id);
+    expect((await db.select().from(assistantReviewerDelegations).where(eq(assistantReviewerDelegations.id,d.id)))[0].revokedAt).not.toBeNull();
+    expect((await request(app).post(f.url).set(nextOwner).send({endpointId:ep.id})).body.id).toBe(replacement.body.id);
+    // A reactivated old principal cannot replay the superseded readback.
+    await db.update(companyMemberships).set({status:"active"}).where(and(eq(companyMemberships.companyId,f.company.id),eq(companyMemberships.principalId,f.userId)));
+    expect((await confirm(f,p.handle)).status).toBe(403);
+    const picked=await request(app).post("/api/bridge/reviews/pickup").set(nextAssistant).send({delegationId:replacement.body.id});expect(picked.status).toBe(200);
+    const proposed=await request(app).post("/api/bridge/reviews/propose").set(nextAssistant).send({delegationId:replacement.body.id,outcome:"accept",note:"New reviewer checked exact result",snapshotDigest:picked.body.snapshot.digest});expect(proposed.status).toBe(200);
+    expect((await request(app).post("/api/bridge/reviews/confirm").set(nextAssistant).send({token:proposed.body.handle})).status).toBe(200);
+    expect((await counts(f)).issue.executionState).toMatchObject({currentStageId:f.approvalId,currentStageType:"approval",currentParticipant:{userId:f.userId},completedStageIds:[f.stageId]});
+    const retired=await db.select().from(activityLog).where(and(eq(activityLog.entityId,f.issue.id),eq(activityLog.action,"issue.reviewer_delegation_revoked")));
+    expect(retired).toHaveLength(1);expect(retired[0]).toMatchObject({actorId:nextUser,origin:"server",details:{delegationId:d.id,reason:"reviewer_replaced",delegatorUserId:f.userId,replacedByUserId:nextUser}});
+  });
+
+  it("requires explicit revoke before the same human changes assistant endpoints",async()=>{
+    const f=await fixture(),d=await grant(f);const [other]=await db.insert(bridgeEndpoints).values({companyId:f.company.id,userId:f.userId,label:"Other approved assistant",tokenHash:hashBearerToken(randomUUID()),enrolledAt:new Date(),approvedByUserId:f.userId,capabilities:["bridge:work"]}).returning();
+    expect((await request(app).post(f.url).set(f.owner).send({endpointId:other.id})).status).toBe(409);
+    expect((await db.select().from(assistantReviewerDelegations).where(eq(assistantReviewerDelegations.id,d.id)))[0].revokedAt).toBeNull();
   });
   it("accepts independently authored evidence once and audits assistant separately from delegator",async()=>{
     const f=await fixture(),{p}=await prepare(f); expect((await counts(f)).decisions).toHaveLength(0);

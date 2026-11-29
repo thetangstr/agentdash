@@ -47,3 +47,9 @@ The issue update lock plus immediate work-product issue FK serializes new
 submissions with acceptance; existing products/revisions retain share locks.
 Products submitted after commit are outside that acceptance and invalidate the
 goal projection's exact live submitted-set match.
+
+Reviewer replacement recovery: a canonical policy edit can retain a review stage
+ID while changing the human participant. A freshly authenticated current reviewer
+may explicitly delegate to their own approved endpoint, atomically revoking the
+different former delegator's obsolete grant with a replacement audit. Same-human
+endpoint replacement still requires an explicit revoke. No old scope is inherited.

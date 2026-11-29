@@ -159,7 +159,7 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
   }
 
   async function delegate(companyId: string, issueId: string, userId: string, endpointId: string, proof: OwnerProof) {
-    let publication: Awaited<ReturnType<typeof insertActivity>> | undefined;
+    const publications: Awaited<ReturnType<typeof insertActivity>>[] = [];
     const result = await db.transaction(async tx => {
       const executor = tx as unknown as Db;
       await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).for("no key update");
@@ -173,7 +173,21 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
       const [existing] = await tx.select().from(assistantReviewerDelegations).where(and(eq(assistantReviewerDelegations.companyId, companyId), eq(assistantReviewerDelegations.issueId, issueId), eq(assistantReviewerDelegations.stageId, state.currentStageId!), isNull(assistantReviewerDelegations.revokedAt)));
       if (existing) {
         if (existing.bridgeEndpointId === ep.id && existing.delegatorUserId === userId) return existing;
-        throw conflict("Revoke the existing reviewer delegation before replacing it");
+        if (existing.delegatorUserId === userId) throw conflict("Revoke the existing reviewer delegation before replacing it");
+        // The canonical workflow may retain a stage ID when its human reviewer
+        // changes. Only the freshly authenticated current reviewer can retire
+        // that obsolete scope and create a separate grant to their own endpoint.
+        // No authority or old readback is transferred from the former reviewer.
+        proof.checkTime();
+        await tx.update(assistantReviewerDelegations).set({ revokedAt: new Date() }).where(eq(assistantReviewerDelegations.id, existing.id));
+        publications.push(await insertActivity(executor, {
+          companyId, actorType: "user", actorId: userId, action: "issue.reviewer_delegation_revoked", entityType: "issue", entityId: issueId,
+          details: {
+            delegationId: existing.id, stageId: existing.stageId,
+            assistantPrincipal: { kind: "bridge_endpoint", id: existing.bridgeEndpointId },
+            delegatorUserId: existing.delegatorUserId, reason: "reviewer_replaced", replacedByUserId: userId,
+          },
+        }, () => proof.checkTime()));
       }
       // Existing pending reviews acquire an explicit round without changing the
       // configured reviewer, policy, assignee or approval requirements.
@@ -182,10 +196,10 @@ export function personalAssistantReviewerService(db: Db, runtime: Runtime) {
         await tx.update(issues).set({ executionState: { ...issue.executionState, reviewRoundId: randomUUID() } }).where(eq(issues.id, issue.id));
       }
       const [row] = await tx.insert(assistantReviewerDelegations).values({ companyId, issueId, stageId: state.currentStageId!, bridgeEndpointId: ep.id, delegatorUserId: userId }).returning();
-      publication = await insertActivity(executor, { companyId, actorType: "user", actorId: userId, action: "issue.reviewer_delegated", entityType: "issue", entityId: issueId, details: { delegationId: row.id, stageId: row.stageId, assistantPrincipal: { kind: "bridge_endpoint", id: ep.id }, delegatorUserId: userId } }, () => proof.checkTime());
+      publications.push(await insertActivity(executor, { companyId, actorType: "user", actorId: userId, action: "issue.reviewer_delegated", entityType: "issue", entityId: issueId, details: { delegationId: row.id, stageId: row.stageId, assistantPrincipal: { kind: "bridge_endpoint", id: ep.id }, delegatorUserId: userId } }, () => proof.checkTime()));
       return row;
     });
-    if (publication) publishActivity(publication);
+    for (const publication of publications) publishActivity(publication);
     return result;
   }
 
