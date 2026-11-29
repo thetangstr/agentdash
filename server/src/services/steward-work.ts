@@ -1,3 +1,4 @@
+import { issueGoalContributionService } from "./issue-goal-contribution.js";
 import type { Readable } from "node:stream";
 import { and, asc, count, desc, eq, inArray, isNull, min, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -931,6 +932,12 @@ export function stewardWorkService(
         createdAt: issue.createdAt.toISOString(),
         updatedAt: issue.updatedAt.toISOString(),
         description,
+        goalContribution: await issueGoalContributionService(db).forIssue(owner.companyId, issue.id).then(c => ({
+          ...c,
+          intent: c.intent ? { ...c.intent, rationale: frameUntrustedText(c.intent.rationale, 2000) } : null,
+          goalPath: c.goalPath.map(g => ({ ...g, title: frameUntrustedText(g.title, WORK_TEXT_CAPS.title) })),
+          criteria: c.criteria.map(k => ({ ...k, text: frameUntrustedText(k.text, 500) })),
+        })),
       },
       project: project
         ? {

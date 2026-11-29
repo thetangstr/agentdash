@@ -558,6 +558,8 @@ export function assistantTools(client: PaperclipApiClient, ctx: AssistantContext
         userMap(client, companyId()),
       ]);
 
+      const goalContribution = await client.requestJson<{ goalContributionContext?: unknown }>("GET", `/issues/${found.id}?includeGoalContribution=true`)
+        .then(result => result.goalContributionContext ?? null).catch(() => null);
       const rossEvidence = await collectRossEvidenceForWorkItem(client, companyId(), detail);
       const card = await cardFor(detail, agents, projects, users);
       // The newest comment gets room to actually answer — 280 chars truncated
@@ -598,6 +600,8 @@ export function assistantTools(client: PaperclipApiClient, ctx: AssistantContext
         data: redactAssistantValue({
           item: card,
           latestComments,
+          goalContribution,
+          ...(goalContribution ? {} : { goalContributionNote: "Task contribution evidence is unavailable on this instance." }),
           ...(rossEvidence ? { rossEvidence } : {}),
           workProducts: workProducts.map((wp) => ({
             agentWrote: true,

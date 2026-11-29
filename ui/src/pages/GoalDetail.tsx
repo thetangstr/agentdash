@@ -81,6 +81,7 @@ export function GoalDetail() {
     enabled: !!goalId
   });
   const resolvedCompanyId = goal?.companyId ?? selectedCompanyId;
+  const { data: contribution, error: contributionError } = useQuery({ queryKey: [...queryKeys.goals.contributions(resolvedCompanyId!, goalId!), goal?.updatedAt], queryFn: () => goalsApi.contributions(goalId!), enabled: !!goalId && !!goal });
 
   /**
    * A goal is company direction, so only an owner, admin or operator may change
@@ -277,6 +278,15 @@ export function GoalDetail() {
         />
       )}
       {/* /AgentDash: goals-eval-hitl */}
+
+      <section aria-label="Verified task contributions" className="rounded-md border border-border p-4 space-y-2">
+        <h2 className="text-sm font-semibold">Verified task contributions</h2>
+        {contributionError ? <p role="alert" className="text-sm text-destructive">Contributions could not be loaded.</p> : contribution ? <>
+          <p className="text-sm">{contribution.verifiedContributions} independently verified of {contribution.linkedTasks} visible linked tasks; {contribution.legacyTasks} have unspecified legacy contribution.</p>
+          <p className="text-xs text-muted-foreground">{contribution.note}</p>
+        </> : <p className="text-sm text-muted-foreground">Loading contribution evidence…</p>}
+        <p className="text-xs text-muted-foreground">The goal metric above records business progress separately. Task counts do not update it.</p>
+      </section>
 
       <Tabs defaultValue="children">
         <TabsList>

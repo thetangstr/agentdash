@@ -119,6 +119,7 @@ export const queryKeys = {
   // AgentDash (GH #786)
   firstRun: (companyId: string) => ["first-run", companyId] as const,
   goals: {
+    contributions: (companyId: string, goalId?: string) => goalId ? ["goals", "contributions", companyId, goalId] as const : ["goals", "contributions", companyId] as const,
     list: (companyId: string) => ["goals", companyId] as const,
     detail: (id: string) => ["goals", "detail", id] as const,
   },

@@ -1,7 +1,9 @@
+import { createIssueSchema, type IssueGoalContribution, type DefinitionOfDone } from "@paperclipai/shared";
+import { contributionGoalPath } from "./issue-goal-contribution.js";
 import { randomBytes } from "node:crypto";
 import { and, eq, gt, inArray, isNull, notInArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agents, bridgeEndpoints, stewardInboxActionHandles } from "@paperclipai/db";
+import { agents, bridgeEndpoints, goals, stewardInboxActionHandles } from "@paperclipai/db";
 import { badRequest, forbidden } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { accessService } from "./access.js";
@@ -68,7 +70,7 @@ export type StewardInboxActionKind = "assign_work" | "set_cadence";
 
 export interface AssignWorkRequest {
   kind: "assign_work";
-  items: Array<{ agent: string; work: string; description?: string | null }>;
+  items: Array<{ agent: string; work: string; description?: string | null; goalId?: string | null; goalContribution?: IssueGoalContribution; acceptanceCriteria?: string[] }>;
 }
 
 /**
@@ -185,7 +187,7 @@ export function stewardInboxActionsService(
    */
   async function listAgents(endpointId: string) {
     const endpoint = await inbox.requireInboxEndpoint(endpointId);
-    return { agents: await assignableRoster(endpoint.companyId) };
+    return { agents: await assignableRoster(endpoint.companyId), goals: await db.select({ id: goals.id, title: goals.title, parentId: goals.parentId, level: goals.level }).from(goals).where(eq(goals.companyId, endpoint.companyId)) };
   }
 
   /**
@@ -286,8 +288,13 @@ export function stewardInboxActionsService(
       work: string;
       title: string;
       description: string | null;
+      goalId?: string | null;
+      goalContribution?: IssueGoalContribution;
+      definitionOfDone?: DefinitionOfDone;
+      goalSnapshot?: Array<{ id: string; parentId: string | null; title: string }>;
     }> = [];
     const ambiguities: Ambiguity[] = [];
+    const companyGoals = await db.select().from(goals).where(eq(goals.companyId, endpoint.companyId));
 
     for (const item of request.items) {
       const work = (item.work ?? "").trim();
@@ -299,9 +306,23 @@ export function stewardInboxActionsService(
           reason: `The brief for "${item.agent}" is over ${MAX_DESCRIPTION_LENGTH.toLocaleString("en-US")} characters. Put the long material in a document and link it.`,
         };
       }
+      let contributionFields: Pick<(typeof resolved)[number], "goalId" | "goalContribution" | "definitionOfDone" | "goalSnapshot"> = {};
+      if (item.goalContribution !== undefined || item.goalId !== undefined) {
+        const criteria = item.acceptanceCriteria;
+        if (!Array.isArray(criteria) || !criteria.length || criteria.length > 20 || criteria.some(c => typeof c !== "string" || !c.trim() || c.length > 500)) return { ok: false, reason: "Give at least one verifiable acceptance criterion." };
+        const parsed = createIssueSchema.safeParse({ title, goalId: item.goalId, goalContribution: item.goalContribution });
+        if (!parsed.success || !parsed.data.goalContribution) return { ok: false, reason: "Choose a goal and explain its contribution, or explicitly explain why this task is unlinked." };
+        const intent = parsed.data.goalContribution;
+        if ((intent.mode === "linked" && !parsed.data.goalId) || (intent.mode === "unlinked" && parsed.data.goalId)) return { ok: false, reason: "Linked work needs a goal; unlinked work must not name one." };
+        const chain = contributionGoalPath(endpoint.companyId, intent.mode === "linked" ? parsed.data.goalId! : null, companyGoals);
+        if (!chain.complete) return { ok: false, reason: "That goal is unavailable or its ancestry is incomplete." };
+        contributionFields = { goalId: intent.mode === "linked" ? parsed.data.goalId : null, goalContribution: intent,
+          definitionOfDone: { summary: title, criteria: criteria.map((text, i) => ({ id: `c${i + 1}`, text: text.trim(), done: false })) },
+          goalSnapshot: chain.path.map(g => ({ id: g.id, parentId: g.parentId, title: g.title })) };
+      }
       const exact = roster.filter((a) => normalize(a.name) === normalize(item.agent));
       if (exact.length === 1) {
-        resolved.push({ agentId: exact[0]!.id, agentName: exact[0]!.name, work, title, description });
+        resolved.push({ agentId: exact[0]!.id, agentName: exact[0]!.name, work, title, description, ...contributionFields });
         continue;
       }
       // Either nothing matched or more than one did; both are questions, not guesses.
@@ -322,7 +343,7 @@ export function stewardInboxActionsService(
       handle,
       // Says that the work starts on confirm, so nobody is surprised by it.
       readback: resolved.map(
-        (r) => `${r.agentName} — ${r.title}${r.description ? " (with a brief)" : ""} — starts as soon as you confirm`,
+        (r) => `${r.agentName} — ${r.title}${r.description ? " (with a brief)" : ""}${r.goalContribution ? ` — ${r.goalContribution.mode === "linked" ? `Goal: ${r.goalSnapshot?.map(g => `${g.title} [${g.id}]`).join(" → ")}` : "Intentionally unlinked"} — Why: ${r.goalContribution.rationale} — Acceptance criteria: ${r.definitionOfDone?.criteria.map(c => c.text).join("; ")}` : " — Goal contribution unspecified (legacy client)"} — starts as soon as you confirm`,
       ),
     };
   }
@@ -412,6 +433,10 @@ export function stewardInboxActionsService(
             // Absent on handles minted before titles and briefs were split.
             title?: string;
             description?: string | null;
+            goalId?: string | null;
+            goalContribution?: IssueGoalContribution;
+            definitionOfDone?: DefinitionOfDone;
+            goalSnapshot?: Array<{ id: string; parentId: string | null; title: string }>;
           }>;
         }
       ).items ?? [];
@@ -443,6 +468,8 @@ export function stewardInboxActionsService(
         const issue = await issues.create(endpoint.companyId, {
           title: split.title,
           description: split.description,
+          goalReadback: item.goalSnapshot,
+          ...(item.goalContribution ? { goalId: item.goalId, goalContribution: item.goalContribution, definitionOfDone: item.definitionOfDone } : {}),
           status: "todo",
           assigneeAgentId: item.agentId,
           createdByUserId: endpoint.userId,

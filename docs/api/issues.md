@@ -408,3 +408,40 @@ The complete schema is in [the reference](/api/reference#tag/issues/getIssue).
 ## Everything else
 
 Any operation can also answer 401 when no credential resolves and 429 when rate limited — see [Conventions](/api/conventions). Other routes on this resource (child issues, delete, documents, attachments, work products, interactions, approval links, labels, read and inbox state, feedback, heartbeat context, force-release, recovery-budget clear) are internal — see [the route index](/api/route-index), under `issues`.
+
+
+## Goal contribution and completion evidence
+
+New dashboard tasks and bridge assignments state an explicit goal and rationale:
+`goalId` names a same-company goal or subgoal and `goalContribution` is
+`{ "mode": "linked", "rationale": "Reduce onboarding friction" }`. Deliberately
+unlinked work uses `goalId: null` with `mode: "unlinked"` and a reason. Empty
+reasons, foreign goals and incomplete/cyclic ancestry are refused. Re-linking an
+explicit task requires its fresh declaration in the same PATCH.
+
+Omitted/null declarations retain legacy behavior and are labelled unspecified,
+with no invented rationale or mass backfill. Their historical project/company
+fallback still resolves as before. An explicit unlinked declaration suppresses
+that fallback, including across unrelated updates.
+
+`GET /api/issues/{id}/goal-contribution` returns intent, ancestry through the
+company goal, declared criteria and current independently accepted document
+evidence. `GET /api/issues/{id}?includeGoalContribution=true` adds that same
+projection to the existing task-read response, including for authorized assistant
+read clients. No broader assistant credential route access is granted.
+
+`GET /api/goals/{id}/contributions` counts unique visible tasks through that
+goal's descendants. `verifiedContributions` requires an explicit contribution
+and independent acceptance bound to the current document head and current
+criteria. Legacy, author-only, stale, reopened or missing evidence remains
+unknown. Restricted tasks contribute no hidden counts. `businessOutcome`
+contains the separately recorded goal status/metric definition; completing tasks
+does not increment its measurements.
+
+A qualifying existing whole-task human acceptance or trusted delegated review
+record can support completion. The latter remains assistant judgment, never a
+human approval; any required human approval stage must still finish before the
+task can count as done. Generic product status or an unbound comment is not proof.
+The bridge uses its existing propose → exact readback → explicit confirm flow
+and includes the selected goal, rationale and acceptance criteria. Old handles
+remain usable with their original meaning.

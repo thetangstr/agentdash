@@ -1564,3 +1564,7 @@ export * from "./validators/batch.js";
 export * from "./agent-governance-diff.js";
 // AgentDash: built-in FDE owner workflow contracts.
 export * from './fred.js';
+
+export type { IssueGoalContribution, IssueGoalContributionContext, GoalContributionRollup } from "./types/issue.js";
+
+export { issueGoalContributionSchema } from "./validators/issue.js";

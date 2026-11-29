@@ -275,6 +275,34 @@ export interface IssueExecutionDecision {
   updatedAt: Date;
 }
 
+export interface IssueGoalContribution {
+  mode: "linked" | "unlinked";
+  rationale: string;
+}
+
+export interface IssueGoalContributionContext {
+  intent: IssueGoalContribution | null;
+  linkage: "linked" | "unlinked" | "legacy";
+  goalPath: Array<{ id: string; title: string; level: string }>;
+  ancestryComplete: boolean;
+  criteria: Array<{ id: string; text: string; done: boolean }>;
+  completion: {
+    state: "verified" | "unknown";
+    reason: string;
+    evidence: Array<{ workProductId: string | null; documentKey: string; revisionId: string; revisionNumber: number; reviewerUserId: string | null; acceptedAt: string; humanJudgment?: boolean; sharedAccountability?: boolean; reviewerPrincipal?: { kind: string; id: string }; delegatorUserId?: string }>;
+  };
+}
+
+export interface GoalContributionRollup {
+  goalId: string;
+  linkedTasks: number;
+  verifiedContributions: number;
+  legacyTasks: number;
+  unknownCompletion: number;
+  businessOutcome: { status: string; metricDefinition: Record<string, unknown> | null };
+  note: string;
+}
+
 export interface Issue {
   id: string;
   companyId: string;
@@ -282,6 +310,8 @@ export interface Issue {
   projectWorkspaceId: string | null;
   goalId: string | null;
   parentId: string | null;
+  goalContribution?: IssueGoalContribution | null;
+  goalContributionContext?: IssueGoalContributionContext;
   ancestors?: IssueAncestor[];
   title: string;
   description: string | null;

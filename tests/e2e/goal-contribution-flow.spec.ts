@@ -1,0 +1,31 @@
+import { test, expect } from "@playwright/test";
+
+test("normal dashboard task creation explains its subgoal and keeps contribution separate from outcomes", async ({ page, request }) => {
+  const companyResponse = await request.post("/api/companies", { data: { name: `Internal contribution fixture ${Date.now()}` } });
+  expect(companyResponse.ok()).toBe(true); const company = await companyResponse.json();
+  const rootResponse = await request.post(`/api/companies/${company.id}/goals`, { data: { title: "Company vision", level: "company", status: "active" } });
+  expect(rootResponse.ok()).toBe(true); const root = await rootResponse.json();
+  const childResponse = await request.post(`/api/companies/${company.id}/goals`, { data: { title: "Improve activation", level: "team", parentId: root.id } });
+  expect(childResponse.ok()).toBe(true); const child = await childResponse.json();
+  await page.goto(`/${company.issuePrefix}/issues`);
+  await expect(page.locator("h1", { hasText: /^Work$/ })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "New Issue" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New issue" }); await expect(dialog).toBeVisible();
+  await dialog.getByPlaceholder("Issue title").fill("Remove one onboarding obstacle");
+  await dialog.getByLabel("Goal or subgoal").selectOption(child.id);
+  await dialog.getByLabel("Acceptance criteria").fill("A user can complete the onboarding flow");
+  const submit = dialog.getByRole("button", { name: "Create Issue" }); await expect(submit).toBeDisabled();
+  await dialog.getByLabel("Contribution rationale").fill("Reduce signup friction for new users");
+  const created = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/api/companies/${company.id}/issues`));
+  await submit.click(); const createdResponse = await created; expect(createdResponse.ok()).toBe(true); const issue = await createdResponse.json();
+  expect(issue).toMatchObject({ goalId: child.id, goalContribution: { mode: "linked", rationale: "Reduce signup friction for new users" } });
+  await page.goto(`/${company.issuePrefix}/issues/${issue.identifier ?? issue.id}`);
+  await page.getByRole("tab", { name: "Reviews" }).click();
+  const contribution = page.getByRole("region", { name: "Task contribution" });
+  await expect(contribution).toContainText("Reduce signup friction for new users");
+  await expect(contribution).toContainText("Improve activation"); await expect(contribution).toContainText("Company vision");
+  await expect(contribution).toContainText("Verified completion evidence: unknown");
+  await page.goto(`/${company.issuePrefix}/goals/${root.id}`);
+  await expect(page.getByRole("region", { name: "Verified task contributions" })).toContainText("0 independently verified of 1");
+  await expect(page.getByRole("region", { name: "Verified task contributions" })).toContainText("separate from");
+});

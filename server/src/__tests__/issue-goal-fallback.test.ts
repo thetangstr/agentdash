@@ -5,6 +5,18 @@ import {
 } from "../services/issue-goal-fallback.ts";
 
 describe("issue goal fallback", () => {
+  it("keeps deliberately unlinked work out of the company fallback", () => {
+    expect(resolveIssueGoalId({ projectId: null, goalId: null, defaultGoalId: "goal-1",
+      goalContribution: { mode: "unlinked", rationale: "Incident response outside the plan" },
+    } as Parameters<typeof resolveIssueGoalId>[0])).toBeNull();
+  });
+
+  it("preserves an explicitly linked company root when moving projects", () => {
+    expect(resolveNextIssueGoalId({ currentProjectId: null, currentGoalId: "goal-1", defaultGoalId: "goal-1",
+      projectId: "project-2", projectGoalId: "goal-2",
+      goalContribution: { mode: "linked", rationale: "Reduces onboarding time" },
+    } as Parameters<typeof resolveNextIssueGoalId>[0])).toBe("goal-1");
+  });
   it("assigns the company goal when creating an issue without project or goal", () => {
     expect(
       resolveIssueGoalId({

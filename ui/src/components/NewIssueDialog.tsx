@@ -1,3 +1,4 @@
+import { goalsApi } from "../api/goals";
 import { memo, useState, useEffect, useRef, useCallback, useMemo, type ChangeEvent, type DragEvent, type RefObject } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DefinitionOfDone } from "@paperclipai/shared";
@@ -74,6 +75,9 @@ const DEBOUNCE_MS = 800;
 
 
 interface IssueDraft {
+  companyId?: string;
+  goalChoice?: string;
+  goalRationale?: string;
   title: string;
   description: string;
   acceptanceCriteria: string;
@@ -401,6 +405,8 @@ export function NewIssueDialog() {
   const { pushToast } = useToastActions();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [goalChoice, setGoalChoice] = useState("");
+  const [goalRationale, setGoalRationale] = useState("");
   const [acceptanceCriteriaText, setAcceptanceCriteriaText] = useState("");
   const titleRef = useRef("");
   const descriptionRef = useRef("");
@@ -433,6 +439,7 @@ export function NewIssueDialog() {
   const initializationKeyRef = useRef<string | null>(null);
 
   const effectiveCompanyId = dialogCompanyId ?? selectedCompanyId;
+  const { data: contributionGoals, error: contributionGoalsError } = useQuery({ queryKey: queryKeys.goals.list(effectiveCompanyId!), queryFn: () => goalsApi.list(effectiveCompanyId!), enabled: !!effectiveCompanyId && newIssueOpen });
   const dialogCompany = companies.find((c) => c.id === effectiveCompanyId) ?? selectedCompany;
   // AgentDash (Scan 3, lane J): the dialog's starting status follows the
   // company's "Start new issues right away" setting. It used to start on Todo
@@ -659,6 +666,8 @@ export function NewIssueDialog() {
     title?: string;
     description?: string;
     acceptanceCriteria?: string;
+    goalChoice?: string;
+    goalRationale?: string;
   } = {}) => {
     if (!newIssueOpen) return;
     const nextTitle = overrides.title ?? titleRef.current;
@@ -668,6 +677,9 @@ export function NewIssueDialog() {
       title: nextTitle,
       description: nextDescription,
       acceptanceCriteria: nextAcceptanceCriteria,
+      companyId: effectiveCompanyId ?? undefined,
+      goalChoice: overrides.goalChoice ?? goalChoice,
+      goalRationale: overrides.goalRationale ?? goalRationale,
       status,
       priority,
       assigneeValue,
@@ -684,6 +696,7 @@ export function NewIssueDialog() {
     });
   }, [
     newIssueOpen,
+    effectiveCompanyId, goalChoice, goalRationale,
     scheduleSave,
     status,
     priority,
@@ -768,6 +781,8 @@ export function NewIssueDialog() {
     executionWorkspaceDefaultProjectId.current = null;
 
     const draft = loadDraft();
+    setGoalChoice(newIssueDefaults.goalId ?? (draft?.companyId === selectedCompanyId ? draft.goalChoice ?? "" : ""));
+    setGoalRationale(draft?.companyId === selectedCompanyId ? draft.goalRationale ?? "" : "");
     if (newIssueDefaults.parentId) {
       const defaultProjectId = newIssueDefaults.projectId ?? "";
       const defaultProject = orderedProjects.find((project) => project.id === defaultProjectId);
@@ -969,6 +984,7 @@ export function NewIssueDialog() {
     const definitionOfDone = buildDefinitionOfDone(currentTitle, currentAcceptanceCriteriaText);
     if (!effectiveCompanyId || !currentTitle || createIssue.isPending) return;
     if (acceptanceCriteriaRequired && !definitionOfDone) return;
+    if (!goalRationale.trim() || (!goalChoice || (goalChoice !== "unlinked" && !contributionGoals?.some(g => g.id === goalChoice)))) return;
     const effectiveLane = assigneeSupportsCheapLane
       ? assigneeModelLane
       : assigneeModelLane === "cheap"
@@ -1011,7 +1027,8 @@ export function NewIssueDialog() {
       ...(selectedAssigneeAgentId ? { assigneeAgentId: selectedAssigneeAgentId } : {}),
       ...(selectedAssigneeUserId ? { assigneeUserId: selectedAssigneeUserId } : {}),
       ...(newIssueDefaults.parentId ? { parentId: newIssueDefaults.parentId } : {}),
-      ...(newIssueDefaults.goalId ? { goalId: newIssueDefaults.goalId } : {}),
+      goalId: goalChoice === "unlinked" ? null : goalChoice,
+      goalContribution: { mode: goalChoice === "unlinked" ? "unlinked" : "linked", rationale: goalRationale.trim() },
       ...(projectId ? { projectId } : {}),
       ...(projectWorkspaceId ? { projectWorkspaceId } : {}),
       ...(assigneeAdapterOverrides ? { assigneeAdapterOverrides } : {}),
@@ -1098,7 +1115,7 @@ export function NewIssueDialog() {
   const currentStatus = statuses.find((s) => s.value === status) ?? statuses[1]!;
   const acceptanceCriteriaCount = parseAcceptanceCriteria(acceptanceCriteriaText).length;
   const acceptanceCriteriaRequired = status !== "backlog";
-  const canSubmitIssue = titleHasText && (!acceptanceCriteriaRequired || acceptanceCriteriaCount > 0);
+  const canSubmitIssue = titleHasText && !!goalRationale.trim() && !!goalChoice && (goalChoice === "unlinked" || !!contributionGoals?.some(g => g.id === goalChoice)) && (!acceptanceCriteriaRequired || acceptanceCriteriaCount > 0);
   const currentPriority = priorities.find((p) => p.value === priority);
   const currentAssignee = selectedAssigneeAgentId
     ? (agents ?? []).find((a) => a.id === selectedAssigneeAgentId)
@@ -1795,6 +1812,17 @@ export function NewIssueDialog() {
                 imageUploadHandler={uploadDescriptionImageHandler}
                 onChange={handleDescriptionChange}
               />
+            </div>
+            <div className="mt-3 space-y-2 rounded-md border border-border/70 p-3">
+              <label className="text-sm font-medium" htmlFor="task-goal-choice">Goal or subgoal</label>
+              <select id="task-goal-choice" aria-label="Goal or subgoal" className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm" value={goalChoice} onChange={event => { setGoalChoice(event.target.value); queueDraftSave({ goalChoice: event.target.value }); }}>
+                <option value="">Choose where this task contributes</option>
+                {(contributionGoals ?? []).map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+                <option value="unlinked">Unlinked work — explain why</option>
+              </select>
+              {contributionGoalsError && <p role="alert" className="text-sm text-destructive">Goals could not be loaded. Retry before linking work.</p>}
+              <label className="block text-sm font-medium" htmlFor="task-goal-rationale">{goalChoice === "unlinked" ? "Why is this work unlinked?" : "How will this task contribute?"}</label>
+              <textarea id="task-goal-rationale" aria-label="Contribution rationale" className="min-h-[64px] w-full rounded-md border border-border bg-background px-3 py-2 text-sm" maxLength={2000} value={goalRationale} onChange={event => { setGoalRationale(event.target.value); queueDraftSave({ goalRationale: event.target.value }); }} placeholder="State the expected contribution; completing a task alone does not prove business results." />
             </div>
             <div className="mt-3 rounded-md border border-border/70 bg-muted/20 p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

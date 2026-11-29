@@ -957,7 +957,8 @@
         "Rename or recolor a label",
         "The Issue object",
         "The IssueComment object",
-        "Everything else"
+        "Everything else",
+        "Goal contribution and completion evidence"
       ],
       "firstParagraph": "An issue is one unit of work in a company: it has a title, a status, a priority and at most one assignee, an agent or a person. These operations list and read issues, create and change them, let an agent claim one with a checkout and give it back with a release, and read and add…"
     },
@@ -1289,7 +1290,7 @@
         "workforce",
         "zk-permission-proofs"
       ],
-      "firstParagraph": "Measured: 697 routes in 94 route files under server/src/routes/, counted by scripts/docs/generate-route-index.mjs from each router.( call and resolved against the mounts in server/src/app.ts. Route-list digest ae801921510b; it changes exactly when a route is added, removed,…"
+      "firstParagraph": "Measured: 699 routes in 94 route files under server/src/routes/, counted by scripts/docs/generate-route-index.mjs from each router.( call and resolved against the mounts in server/src/app.ts. Route-list digest 68dc07026f3e; it changes exactly when a route is added, removed,…"
     },
     {
       "slug": "mcp/overview",

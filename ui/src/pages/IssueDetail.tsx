@@ -1,3 +1,4 @@
+import { TaskGoalContribution } from "../components/TaskGoalContribution";
 import { IssueResponsibilitySection } from "@/components/agent-performance/IssueResponsibilitySection";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type Ref } from "react";
 import { pickTextColorForPillBg } from "@/lib/color-contrast";
@@ -4063,6 +4064,7 @@ export function IssueDetail() {
           {detailTab === "reviews" ? (
             <>
               <IssueResponsibilitySection key={`${issue.companyId}:${issue.id}:${issue.assigneeAgentId ?? "unassigned"}`} companyId={issue.companyId} issueId={issue.id} assigneeAgentId={issue.assigneeAgentId ?? null} />
+              <TaskGoalContribution issueId={issue.id} updatedAt={issue.updatedAt} />
               <IssueDoDSection
                 companyId={issue.companyId}
                 issueId={issue.id}

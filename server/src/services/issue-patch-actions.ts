@@ -1,3 +1,4 @@
+import { goalContributionCriteriaDigest } from "./issue-goal-contribution.js";
 // AgentDash: canonical PATCH acceptance. Plans are private and confer no authority.
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
@@ -837,6 +838,7 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
             }
             const acceptance = {
               reason: "issue_accepted",
+              criteriaDigest: goalContributionCriteriaDigest(issue.definitionOfDone),
               acceptedAt: new Date().toISOString(),
               acceptedByUserId: actor.actorId,
               ...(doc ? {
@@ -873,6 +875,7 @@ export function issuePatchActions(db: Db, heartbeat: Runtime, hooks: {
                 status: "approved",
                 reviewState: "approved",
                 reason: "issue_accepted",
+                criteriaDigest: goalContributionCriteriaDigest(issue.definitionOfDone),
                 ...(documentKey ? { documentKey } : {}),
                 ...(doc ? { acceptedRevisionNumber: doc.latestRevisionNumber } : {}),
                 ...context.attribution,

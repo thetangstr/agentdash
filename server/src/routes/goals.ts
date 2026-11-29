@@ -1,3 +1,5 @@
+import { issueGoalContributionService } from "../services/issue-goal-contribution.js";
+import { resolveAgentVisibility, issueVisibilityCondition } from "./visibility.js";
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
 import { createGoalSchema, updateGoalSchema } from "@paperclipai/shared";
@@ -34,6 +36,15 @@ export function goalRoutes(db: Db) {
     }
     assertCompanyAccess(req, goal.companyId);
     res.json(goal);
+  });
+
+  // AgentDash: read-only contribution accounting follows task visibility.
+  router.get("/goals/:id/contributions", async (req, res) => {
+    const goal = await svc.getById(req.params.id as string);
+    if (!goal) { res.status(404).json({ error: "Goal not found" }); return; }
+    assertCompanyAccess(req, goal.companyId);
+    await resolveAgentVisibility(db, req, goal.companyId);
+    res.json(await issueGoalContributionService(db).forGoal(goal.companyId, goal.id, issueVisibilityCondition(req, goal.companyId)));
   });
 
   router.post("/companies/:companyId/goals", validate(createGoalSchema), async (req, res) => {

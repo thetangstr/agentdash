@@ -26,6 +26,8 @@ export const issues = pgTable(
     projectId: uuid("project_id").references(() => projects.id),
     projectWorkspaceId: uuid("project_workspace_id").references(() => projectWorkspaces.id, { onDelete: "set null" }),
     goalId: uuid("goal_id").references(() => goals.id),
+    // AgentDash: null preserves legacy/unspecified intent without inventing rationale.
+    goalContribution: jsonb("goal_contribution").$type<{ mode: "linked" | "unlinked"; rationale: string }>(),
     parentId: uuid("parent_id").references((): AnyPgColumn => issues.id),
     title: text("title").notNull(),
     description: text("description"),
