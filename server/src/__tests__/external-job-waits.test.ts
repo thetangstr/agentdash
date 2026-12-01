@@ -580,6 +580,45 @@ describeEmbeddedPostgres('external job waits: a Studio job finished by an operat
     await poll();
     expect((await waitRow(reg.json.wait.id)).lastPollError).toBe('studio_http_503');
   });
+
+  it('operator comment: a board user posting the job id on the waiting issue links it, and the receipt hands the issue back once', async () => {
+    const f = await fixture();
+    const reg = await register(f);
+    const job = jobId(new Date(Date.now() + 60_000), 'revise', 'be2b');
+    // The operator's usual note, in the words used on YARA-19.
+    await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id, authorUserId: f.userId,
+      body: `Lena — I authorized the private revise in the Mac Studio operator console. Studio accepted the job on the existing project ${SLUG}, ID ${job}. Resume with get_job.` });
+    studio.projects.set(SLUG, [{ id: job, stage: 'revise', state: 'succeeded', endedAt: null, revision: '03d9040' }]);
+    expect((await poll()).consumed).toBe(1);
+    expect(await waitRow(reg.json.wait.id)).toMatchObject({ status: 'matched', jobId: job, wakeStatus: 'queued' });
+    const [audit] = await db.select().from(activityLog).where(and(eq(activityLog.entityId, f.issue.id), eq(activityLog.action, 'issue.external_job_receipt')));
+    expect((audit!.details as Record<string, unknown>).correlatedBy).toBe('operator_comment');
+    expect(await newRuns(f)).toHaveLength(1);
+    expect((await poll()).consumed).toBe(0);
+  });
+
+  it('operator comment: an agent naming the job, two named jobs, or a job launched before the wait do not link anything', async () => {
+    const f = await fixture();
+    const reg = await register(f);
+    const a = jobId(new Date(Date.now() + 60_000), 'revise', 'aaa1');
+    const b = jobId(new Date(Date.now() + 120_000), 'revise', 'bbb2');
+    const old = jobId(at(f, -30), 'revise', 'old3');
+    studio.projects.set(SLUG, [
+      { id: a, stage: 'revise', state: 'succeeded', endedAt: null, revision: '1111111' },
+      { id: b, stage: 'revise', state: 'succeeded', endedAt: null, revision: '2222222' },
+      { id: old, stage: 'revise', state: 'succeeded', endedAt: null, revision: '3333333' },
+    ]);
+    // An agent (even the assignee) posting a job id does not link it.
+    await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id, authorAgentId: f.lena.agent.id, body: `My job is ${a}.` });
+    // A board user naming a job launched before the wait opened does not link it.
+    await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id, authorUserId: f.userId, body: `For reference, ${old} was the earlier revise.` });
+    expect((await poll()).consumed).toBe(0);
+    // A board user naming two candidate jobs is ambiguous: nothing is linked.
+    await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id, authorUserId: f.userId, body: `Started ${a}, then ${b} as a retry.` });
+    expect((await poll()).consumed).toBe(0);
+    expect(await waitRow(reg.json.wait.id)).toMatchObject({ status: 'waiting', jobId: null });
+    expect(await newRuns(f)).toHaveLength(0);
+  });
 });
 
 describe('Launch Studio receipts configuration', () => {
@@ -605,7 +644,10 @@ describe('Launch Studio receipts configuration', () => {
   });
 
   it('parses receipts strictly: a malformed hand-off code or revision is dropped, an unfinished job ignored', async () => {
-    const { parseExternalJobReceipts, externalJobLaunchedAt } = await import('../services/external-job-waits.js');
+    const { parseExternalJobReceipts, externalJobLaunchedAt, commentNamesJob } = await import('../services/external-job-waits.js');
+    expect(commentNamesJob('ID 20261201-162621-revise-be2b.', '20261201-162621-revise-be2b')).toBe(true);
+    expect(commentNamesJob('ID 20261201-162621-revise-be2b2', '20261201-162621-revise-be2b')).toBe(false);
+    expect(commentNamesJob('x20261201-162621-revise-be2b', '20261201-162621-revise-be2b')).toBe(false);
     expect(externalJobLaunchedAt('launch_studio', '20261201-162621-revise-be2b')?.toISOString()).toBe('2026-12-01T16:26:21.000Z');
     expect(externalJobLaunchedAt('launch_studio', 'revise-be2b')).toBeNull();
     const parsed = parseExternalJobReceipts([

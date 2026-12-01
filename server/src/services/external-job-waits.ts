@@ -12,7 +12,11 @@
  *   - the job id bound to the wait at dispatch (`bindJob`: the operator who
  *     launches the job, or the assignee once it is told the id), or
  *   - the wait's private one-use `handoffToken` echoed on the job's receipt
- *     (the dispatcher passes the token to the job system).
+ *     (the dispatcher passes the token to the job system), or
+ *   - a human board user's comment on the waiting issue that names exactly one
+ *     finished job of that stage launched in the wait's window (operators
+ *     already post "Studio accepted the job … ID <id>" when they start one).
+ *     Agent comments never bind; two named candidates bind nothing.
  * Without one of those the wait stays open (fail closed).
  *
  * Receipts are read from the job system by `ingestReceipts` (the Launch Studio
@@ -41,7 +45,7 @@
  * copied into the comment.
  */
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, gt, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, externalJobWaits, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
@@ -164,6 +168,25 @@ type WaitRow = typeof externalJobWaits.$inferSelect;
 type Heartbeat = Pick<ReturnType<typeof heartbeatService>, "wakeup">;
 type Publication = Awaited<ReturnType<typeof insertActivity>>;
 type Actor = { type: "agent" | "user"; id: string; runId?: string | null };
+type Via = "job" | "handoff" | "operator_comment";
+const VIA_LABEL: Record<Via, string> = {
+  job: "its exact job id",
+  handoff: "the wait's private hand-off code echoed by the job",
+  operator_comment: "a board user's comment on this issue naming the job",
+};
+
+/** Whether `text` names `jobId` as a whole token (not inside a longer id). */
+export function commentNamesJob(text: string, jobId: string) {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(jobId, from);
+    if (at < 0) return false;
+    const before = at === 0 ? "" : text[at - 1]!;
+    const after = text[at + jobId.length] ?? "";
+    if (!/[A-Za-z0-9_-]/.test(before) && !/[A-Za-z0-9_-]/.test(after)) return true;
+    from = at + 1;
+  }
+}
 
 export function externalJobWakeIdempotencyKey(wait: Pick<WaitRow, "id">) {
   return `external_job_wait:${wait.id}`;
@@ -294,19 +317,19 @@ export function externalJobWaitService(db: Db, deps: { heartbeat: Heartbeat }) {
     return result.wait;
   }
 
-  function receiptComment(wait: WaitRow, via: "job" | "handoff") {
+  function receiptComment(wait: WaitRow, via: Via) {
     const provider = PROVIDER_LABEL[wait.provider as ExternalJobProvider] ?? wait.provider;
     return [
       `**${provider} job receipt (automatic).** Job \`${wait.jobId}\` (stage \`${wait.stage}\`, project \`${wait.projectSlug}\`) **${wait.receiptState}**`
         + `${wait.receiptEndedAt ? ` at ${wait.receiptEndedAt.toISOString()}` : ""}`
         + `${wait.receiptRevision ? `; revision \`${wait.receiptRevision}\`` : ""}.`,
-      `It consumed this issue's wait on \`${wait.stage}\` by ${via === "job" ? "its exact job id" : "the wait's private hand-off code echoed by the job"}, read from ${provider}'s job receipts by HQ.`,
+      `It consumed this issue's wait on \`${wait.stage}\` by ${VIA_LABEL[via]}, read from ${provider}'s job receipts by HQ.`,
       "This records what the job system reported. It is not a review or an approval: Studio's human gates and publication approval are unchanged.",
     ].join("\n\n");
   }
 
   /** Consume one wait with its exact receipt, in the caller's transaction. */
-  async function consume(tx: Tx, wait: WaitRow, receipt: ExternalJobReceipt, via: "job" | "handoff", source: string) {
+  async function consume(tx: Tx, wait: WaitRow, receipt: ExternalJobReceipt, via: Via, source: string, bindingCommentId: string | null = null) {
     const now = new Date();
     const [bound] = await tx.update(externalJobWaits).set({
       status: "matched", jobId: receipt.id, receiptState: receipt.state, receiptEndedAt: receipt.endedAt,
@@ -342,6 +365,7 @@ export function externalJobWaitService(db: Db, deps: { heartbeat: Heartbeat }) {
         details: {
           identifier: issue.identifier, waitId: bound.id, provider: bound.provider, projectSlug: bound.projectSlug,
           stage: bound.stage, jobId: bound.jobId, state: bound.receiptState, revision: bound.receiptRevision, correlatedBy: via,
+          ...(bindingCommentId ? { bindingCommentId } : {}),
           commentId, awaitedAgentId: bound.awaitedAgentId, wake: notEligible ? "not_eligible" : "pending",
           ...(notEligible ? { wakeNotEligibleReason: notEligible } : {}),
         },
@@ -373,20 +397,51 @@ export function externalJobWaitService(db: Db, deps: { heartbeat: Heartbeat }) {
       const publish: Publication[] = [];
       const wakeIds: string[] = [];
       for (const wait of waits) {
-        let via: "job" | "handoff" | null = null;
+        let via: Via | null = null;
         let receipt: ExternalJobReceipt | undefined;
+        let bindingCommentId: string | null = null;
         if (wait.jobId) {
           receipt = input.receipts.find((r) => r.id === wait.jobId && r.stage === wait.stage);
           if (receipt) via = "job";
-        } else if (wait.handoffToken) {
-          receipt = input.receipts.find((r) => r.handoff === wait.handoffToken && r.stage === wait.stage);
-          if (receipt) via = "handoff";
+        } else {
+          if (wait.handoffToken) {
+            receipt = input.receipts.find((r) => r.handoff === wait.handoffToken && r.stage === wait.stage);
+            if (receipt) via = "handoff";
+          }
+          if (!receipt) {
+            // A human board user's comment on this issue since the wait's window opened, naming exactly one job.
+            const candidates = input.receipts.filter((r) => {
+              if (r.stage !== wait.stage) return false;
+              const owner = boundTo.get(`${r.stage}\u0000${r.id}`);
+              if (owner && owner !== wait.id) return false;
+              const launched = externalJobLaunchedAt(wait.provider, r.id);
+              return launched !== null && launched.getTime() >= wait.notBefore.getTime();
+            });
+            if (candidates.length > 0) {
+              const comments = await tx.select({ id: issueComments.id, body: issueComments.body }).from(issueComments).where(and(
+                eq(issueComments.companyId, wait.companyId), eq(issueComments.issueId, wait.issueId),
+                sql`${issueComments.authorUserId} is not null`, sql`${issueComments.authorAgentId} is null`,
+                gte(issueComments.createdAt, wait.notBefore),
+              ));
+              const named = candidates.flatMap((r) => {
+                const by = comments.find((c) => commentNamesJob(c.body, r.id));
+                return by ? [{ receipt: r, commentId: by.id }] : [];
+              });
+              if (named.length === 1) {
+                receipt = named[0]!.receipt;
+                bindingCommentId = named[0]!.commentId;
+                via = "operator_comment";
+              } else if (named.length > 1) {
+                logger.warn({ waitId: wait.id, jobs: named.map((n) => n.receipt.id) }, "external job wait: operator comments name more than one job; not binding");
+              }
+            }
+          }
         }
         if (!receipt || !via) continue; // fail closed: no exact correlation, no consumption
         const owner = boundTo.get(`${receipt.stage}\u0000${receipt.id}`);
         if (owner && owner !== wait.id) continue; // the job is bound to another wait: it is that wait's, not this one's
         boundTo.set(`${receipt.stage}\u0000${receipt.id}`, wait.id);
-        const done = await consume(tx, wait, receipt, via, input.source);
+        const done = await consume(tx, wait, receipt, via, input.source, bindingCommentId);
         consumed.push(wait.id);
         publish.push(...done.publish);
         if (done.pendingWake && done.waitId) wakeIds.push(done.waitId);
