@@ -58,7 +58,6 @@ function makeDb(opts: DbStubOptions = {}) {
     const result = selectQueue.shift() ?? [];
     const chain: any = {};
     chain.from = vi.fn(() => chain);
-    chain.leftJoin = vi.fn(() => chain);
     chain.where = vi.fn(() => chain);
     chain.orderBy = vi.fn(() => chain);
     chain.limit = vi.fn(() => chain);

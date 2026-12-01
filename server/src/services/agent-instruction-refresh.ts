@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import type { Db } from "@paperclipai/db";
 import { agents as agentsTable, companies as companiesTable, fredRegistrations } from "@paperclipai/db";
 import { loadFredInstructionsBundle } from "./fred-instructions.js";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { logActivity } from "./activity-log.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { adapterSupportsInstructionsBundle } from "../adapters/instructions-bundle-support.js";
@@ -402,11 +402,11 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
         status: agentsTable.status,
         adapterType: agentsTable.adapterType,
         adapterConfig: agentsTable.adapterConfig,
-        productProfile: companiesTable.productProfile,
-        performanceManagerAgentId: companiesTable.performanceManagerAgentId,
+        // The company facts that scope generated blocks (inapplicableGeneratedBlocks).
+        productProfile: sql<string | null>`(select ${companiesTable.productProfile} from ${companiesTable} where ${companiesTable.id} = ${agentsTable.companyId})`,
+        performanceManagerAgentId: sql<string | null>`(select ${companiesTable.performanceManagerAgentId} from ${companiesTable} where ${companiesTable.id} = ${agentsTable.companyId})`,
       })
       .from(agentsTable)
-      .leftJoin(companiesTable, eq(companiesTable.id, agentsTable.companyId))
       .where(eq(agentsTable.id, agentId))
       .limit(1);
     return (rows[0] as AgentRow | undefined) ?? null;

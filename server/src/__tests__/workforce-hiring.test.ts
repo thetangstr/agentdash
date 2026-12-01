@@ -89,7 +89,14 @@ describe('workforce hiring entry points', () => {
     expect((await agentInstructionRefreshService({ db }).refreshIfStale(saved.id)).blocksUpdated).toContain('verify-before-asserting');
     const refreshed = await readFile(entryPath, 'utf8');
     const canonical = await readFile(new URL('../onboarding-assets/default/AGENTS.md', import.meta.url), 'utf8');
-    expect(refreshed).toContain(canonical.trim());
+    // The refresh drops generated blocks that say they do not apply to this
+    // agent (agentdash-mk-* outside agentdash_mk; performance-manager-guidance
+    // for an agent that cannot be the performance manager); the rest of the
+    // canonical bundle is preserved verbatim.
+    const scopedAway = /<!--\s*AgentDash:\s*(agentdash-mk-[\w-]+|performance-manager-guidance)[^>]*?-->[\s\S]*?<!--\s*\/AgentDash:\s*\1\s*-->/g;
+    expect(refreshed.replace(/\n{3,}/g, '\n\n')).toContain(canonical.replace(scopedAway, '').replace(/\n{3,}/g, '\n\n').trim());
+    expect(refreshed).not.toContain('<!-- AgentDash: agentdash-mk-workforce');
+    expect(refreshed).not.toContain('<!-- AgentDash: performance-manager-guidance');
     for (const context of ['Ari', 'Writer', 'Draft campaign', 'Demand', 'Use the approved launch brief for small retailers.']) expect(refreshed).toContain(context);
     expect(refreshed.match(/<!-- AgentDash: workforce-learning —/g)).toHaveLength(1);
     for (const file of ['SOUL.md', 'TOOLS.md', 'HEARTBEAT.md']) {
