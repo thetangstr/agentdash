@@ -120,6 +120,9 @@ function makeRefresh(opts: {
     }),
   };
   const svc = agentInstructionRefreshService({
+    // These tests are about the operating-profile block itself; an adapter
+    // without skills keeps every other generated block inline.
+    receivesSkills: () => false,
     db: db as any,
     loadSource: async () => opts.source,
     instructions: instructions as any,

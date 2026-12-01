@@ -25,12 +25,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Db } from "@paperclipai/db";
-import { agents as agentsTable, fredRegistrations } from "@paperclipai/db";
+import { agents as agentsTable, companies as companiesTable, fredRegistrations } from "@paperclipai/db";
 import { loadFredInstructionsBundle } from "./fred-instructions.js";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { logActivity } from "./activity-log.js";
 import { agentInstructionsService } from "./agent-instructions.js";
-import { adapterSupportsInstructionsBundle } from "../adapters/instructions-bundle-support.js";
+import { adapterReceivesBundledSkills, adapterSupportsInstructionsBundle } from "../adapters/instructions-bundle-support.js";
 import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
@@ -76,6 +76,8 @@ export interface AgentInstructionRefreshDeps {
    * Production uses loadDefaultAgentInstructionsBundle.
    */
   loadDefaultBundle?: (role: string) => Promise<Record<string, string>>;
+  /** Whether the agent's adapter installs bundled skills. Production uses adapterReceivesBundledSkills. */
+  receivesSkills?: (adapterType: string) => boolean;
   /**
    * AgentDash: APM gate 2 — the agent's ACTIVE profile revision, the only
    * source of its `operating-profile` block. Production reads it through
@@ -204,6 +206,70 @@ interface DiffResult {
  * reach steward-authored prose, which lives outside the markers, and it cannot
  * reach a block the source does not define.
  */
+/**
+ * AgentDash (context cost, 2026-12-01): generated blocks whose own text says
+ * they do not apply to this agent, dropped from its bundle automatically.
+ *
+ * Every agent's AGENTS.md carried every generated block, about 30K tokens, and
+ * an agent run re-sends it on each of its 11–18 model requests. Lena (Yarda
+ * Growth, codex_local) counted 5.2M tokens in a day that way. Only blocks that
+ * scope themselves are dropped, and only on facts known for certain:
+ *   - `agentdash-mk-*` ("`agentdash_mk` only. In other companies … nothing here
+ *     changes how you work") when the company's product profile is not
+ *     `agentdash_mk`;
+ *   - `performance-manager-guidance` ("Every other agent skips it") when the
+ *     agent cannot be the effective performance manager: another agent is
+ *     designated, or none is and the agent is not a Chief of Staff (the
+ *     fallback manager is the company's earliest Chief of Staff).
+ * Unknown facts drop nothing. A block comes back on the next refresh once it
+ * applies (the company moves to agentdash_mk, the agent is designated).
+ */
+export const MK_PROFILE_BLOCK_PREFIX = "agentdash-mk-";
+export const PERFORMANCE_MANAGER_BLOCK_SLUG = "performance-manager-guidance";
+
+export function inapplicableGeneratedBlocks(agent: Pick<AgentRow, "id" | "role" | "productProfile" | "performanceManagerAgentId">, sourceSlugs: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  const profileKnown = typeof agent.productProfile === "string";
+  const managerKnown = agent.performanceManagerAgentId !== undefined;
+  const cannotBeManager = managerKnown
+    && (agent.performanceManagerAgentId ? agent.performanceManagerAgentId !== agent.id : agent.role !== "chief_of_staff");
+  for (const slug of sourceSlugs) {
+    if (profileKnown && agent.productProfile !== "agentdash_mk" && slug.startsWith(MK_PROFILE_BLOCK_PREFIX)) out.add(slug);
+    if (slug === PERFORMANCE_MANAGER_BLOCK_SLUG && cannotBeManager) out.add(slug);
+  }
+  return out;
+}
+
+/**
+ * AgentDash (context cost, 2026-12-01): the blocks every run needs, kept inline
+ * for every agent. Every other generated block is also published, verbatim, as
+ * a reference of the bundled `agentdash-platform` skill
+ * (scripts/generate-agentdash-platform-skill.mjs; keep its CORE list equal), so
+ * an agent whose adapter installs bundled skills reads it on demand instead of
+ * re-sending it on every model request, the way upstream moved its guidance
+ * into skills (#14948). An agent whose adapter has no skills keeps every block
+ * inline and drops only the pointer to the skill.
+ */
+export const PLATFORM_SKILL_INDEX_SLUG = "agentdash-platform-skill";
+export const CORE_INSTRUCTION_BLOCK_SLUGS: ReadonlySet<string> = new Set([
+  "agent-output-contract",
+  "verify-before-asserting",
+  "plain-language-summaries",
+  "goals-eval-hitl",
+  "agent-api-auth",
+  "run-log-secret-redaction",
+  OPERATING_PROFILE_BLOCK_SLUG,
+  PLATFORM_SKILL_INDEX_SLUG,
+]);
+
+export function skillServedBlocks(receivesSkills: boolean, sourceSlugs: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const slug of sourceSlugs) {
+    if (receivesSkills ? !CORE_INSTRUCTION_BLOCK_SLUGS.has(slug) : slug === PLATFORM_SKILL_INDEX_SLUG) out.add(slug);
+  }
+  return out;
+}
+
 export function readSuppressedBlocks(adapterConfig: unknown): Set<string> {
   if (!adapterConfig || typeof adapterConfig !== "object" || Array.isArray(adapterConfig)) {
     return new Set();
@@ -331,6 +397,9 @@ type AgentRow = {
   status: string;
   adapterType: string;
   adapterConfig: unknown;
+  /** From the company row; undefined when unknown (then nothing is scoped away). */
+  productProfile?: string | null;
+  performanceManagerAgentId?: string | null;
 };
 
 export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps) {
@@ -338,6 +407,7 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
   const loadSource = deps.loadSource ?? defaultSourceLoader;
   const instructions = deps.instructions ?? agentInstructionsService();
   const supportsBundle = deps.supportsBundle ?? adapterSupportsInstructionsBundle;
+  const receivesSkills = deps.receivesSkills ?? adapterReceivesBundledSkills;
   const loadDefaultBundle = deps.loadDefaultBundle
     ?? ((role: string) => loadDefaultAgentInstructionsBundle(resolveDefaultAgentInstructionsBundleRole(role)));
   const loadActiveProfileBlock = deps.loadActiveProfileBlock
@@ -365,6 +435,9 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
         status: agentsTable.status,
         adapterType: agentsTable.adapterType,
         adapterConfig: agentsTable.adapterConfig,
+        // The company facts that scope generated blocks (inapplicableGeneratedBlocks).
+        productProfile: sql<string | null>`(select ${companiesTable.productProfile} from ${companiesTable} where ${companiesTable.id} = ${agentsTable.companyId})`,
+        performanceManagerAgentId: sql<string | null>`(select ${companiesTable.performanceManagerAgentId} from ${companiesTable} where ${companiesTable.id} = ${agentsTable.companyId})`,
       })
       .from(agentsTable)
       .where(eq(agentsTable.id, agentId))
@@ -477,11 +550,16 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
     //
     // Skipped when this agent suppresses blocks: an identical bundle is exactly
     // the case where a newly-added suppression still has to be applied.
-    const suppressedForFastPath = readSuppressedBlocks(agent.adapterConfig);
-    const profileBlock = await operatingProfileAction(agent, suppressedForFastPath);
-    if (bundleContent === sourceContent && suppressedForFastPath.size === 0 && profileBlock.mode === "keep") return done(noop);
+    const sourceSlugs = [...parseBlocks(sourceContent).keys()];
+    const suppressed = new Set([
+      ...readSuppressedBlocks(agent.adapterConfig),
+      ...inapplicableGeneratedBlocks(agent, sourceSlugs),
+      ...skillServedBlocks(receivesSkills(agent.adapterType), sourceSlugs),
+    ]);
+    const profileBlock = await operatingProfileAction(agent, suppressed);
+    if (bundleContent === sourceContent && suppressed.size === 0 && profileBlock.mode === "keep") return done(noop);
 
-    const diff = diffAndApply(sourceContent, bundleContent, readSuppressedBlocks(agent.adapterConfig), profileBlock);
+    const diff = diffAndApply(sourceContent, bundleContent, suppressed, profileBlock);
 
     if (diff.blocksRemoved.length > 0) {
       logger.info(

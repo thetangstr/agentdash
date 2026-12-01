@@ -39,3 +39,14 @@ export function resolveInstructionsPathKey(adapterType: string): string | null {
   if (adapter?.supportsInstructionsBundle === false) return null;
   return DEFAULT_INSTRUCTIONS_PATH_KEYS[adapterType] ?? null;
 }
+
+/**
+ * AgentDash (context cost): whether this adapter installs Paperclip's bundled
+ * skills into the agent's runtime (it has a skill sync). Such an agent can be
+ * given the short core AGENTS.md and read the rest of the platform rules from
+ * the bundled `agentdash-platform` skill; any other agent keeps them inline.
+ */
+export function adapterReceivesBundledSkills(adapterType: string): boolean {
+  const adapter = findActiveServerAdapter(adapterType) as { syncSkills?: unknown } | null | undefined;
+  return typeof adapter?.syncSkills === "function";
+}
