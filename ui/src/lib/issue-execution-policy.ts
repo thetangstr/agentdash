@@ -1,14 +1,10 @@
-import type { IssueExecutionPolicy, IssueExecutionStageParticipant, IssueExecutionStagePrincipal } from "@paperclipai/shared";
+import type { IssueExecutionPolicy, IssueExecutionStageParticipant, IssueExecutionStagePrincipal, UpdateIssue } from "@paperclipai/shared";
 import { parseAssigneeValue } from "./assignees";
 
 type StageType = "review" | "approval";
 
-function newId() {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `stage-${Math.random().toString(36).slice(2)}`;
-}
+type PolicyUpdate = NonNullable<UpdateIssue["executionPolicy"]>;
+type ParticipantUpdate = PolicyUpdate["stages"][number]["participants"][number];
 
 function principalKey(principal: IssueExecutionStagePrincipal | IssueExecutionStageParticipant) {
   return principal.type === "agent" ? `agent:${principal.agentId}` : `user:${principal.userId}`;
@@ -37,16 +33,16 @@ export function stageParticipantValues(policy: IssueExecutionPolicy | null | und
 function mergeParticipants(
   existing: IssueExecutionStageParticipant[] | undefined,
   values: string[],
-): IssueExecutionStageParticipant[] {
+): ParticipantUpdate[] {
   const existingByKey = new Map((existing ?? []).map((participant) => [principalKey(participant), participant]));
-  const participants: IssueExecutionStageParticipant[] = [];
+  const participants: ParticipantUpdate[] = [];
   for (const value of values) {
     const principal = principalFromSelectionValue(value);
     if (!principal) continue;
     const key = principalKey(principal);
     const previous = existingByKey.get(key);
     participants.push({
-      id: previous?.id ?? newId(),
+      ...(previous && { id: previous.id }),
       type: principal.type,
       agentId: principal.type === "agent" ? principal.agentId ?? null : null,
       userId: principal.type === "user" ? principal.userId ?? null : null,
@@ -59,15 +55,15 @@ export function buildExecutionPolicy(input: {
   existingPolicy?: IssueExecutionPolicy | null;
   reviewerValues: string[];
   approverValues: string[];
-}): IssueExecutionPolicy | null {
+}): PolicyUpdate | null {
   const mode = input.existingPolicy?.mode ?? "normal";
-  const stages: IssueExecutionPolicy["stages"] = [];
+  const stages: PolicyUpdate["stages"] = [];
 
   const existingReviewStage = input.existingPolicy?.stages.find((stage) => stage.type === "review");
   const reviewParticipants = mergeParticipants(existingReviewStage?.participants, input.reviewerValues);
   if (reviewParticipants.length > 0) {
     stages.push({
-      id: existingReviewStage?.id ?? newId(),
+      ...(existingReviewStage && { id: existingReviewStage.id }),
       type: "review" as const,
       approvalsNeeded: 1 as const,
       participants: reviewParticipants,
@@ -78,7 +74,7 @@ export function buildExecutionPolicy(input: {
   const approvalParticipants = mergeParticipants(existingApprovalStage?.participants, input.approverValues);
   if (approvalParticipants.length > 0) {
     stages.push({
-      id: existingApprovalStage?.id ?? newId(),
+      ...(existingApprovalStage && { id: existingApprovalStage.id }),
       type: "approval" as const,
       approvalsNeeded: 1 as const,
       participants: approvalParticipants,
