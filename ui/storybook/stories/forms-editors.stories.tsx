@@ -19,7 +19,6 @@ import { RoutineVariablesEditor, RoutineVariablesHint } from "@/components/Routi
 import { ScheduleEditor, describeSchedule } from "@/components/ScheduleEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { buildExecutionPolicy } from "@/lib/issue-execution-policy";
 import { createIssue, storybookAgents } from "../fixtures/paperclipData";
 
 function Section({
@@ -529,10 +528,24 @@ function RoutineVariablesGallery() {
 function PickerGallery() {
   const [issue, setIssue] = useState(() =>
     createIssue({
-      executionPolicy: buildExecutionPolicy({
-        reviewerValues: ["agent:agent-qa"],
-        approverValues: ["user:user-board"],
-      }),
+      executionPolicy: {
+        mode: "normal",
+        commentRequired: true,
+        stages: [
+          {
+            id: "review-stage",
+            type: "review",
+            approvalsNeeded: 1,
+            participants: [{ id: "reviewer", type: "agent", agentId: "agent-qa", userId: null }],
+          },
+          {
+            id: "approval-stage",
+            type: "approval",
+            approvalsNeeded: 1,
+            participants: [{ id: "approver", type: "user", userId: "user-board", agentId: null }],
+          },
+        ],
+      },
     }),
   );
   const [manager, setManager] = useState<string | null>("agent-cto");
