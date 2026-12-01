@@ -35,6 +35,9 @@ interface AgentFixture {
   status: string;
   adapterType?: string;
   adapterConfig: Record<string, unknown>;
+  /** Joined from the company row; absent when a test does not model it. */
+  productProfile?: string | null;
+  performanceManagerAgentId?: string | null;
 }
 
 interface DbStubOptions {
@@ -55,6 +58,7 @@ function makeDb(opts: DbStubOptions = {}) {
     const result = selectQueue.shift() ?? [];
     const chain: any = {};
     chain.from = vi.fn(() => chain);
+    chain.leftJoin = vi.fn(() => chain);
     chain.where = vi.fn(() => chain);
     chain.orderBy = vi.fn(() => chain);
     chain.limit = vi.fn(() => chain);
@@ -903,5 +907,81 @@ describe("agentInstructionRefreshService backfill (AGE-8 / GH #554)", () => {
     expect(result.refreshed).toBe(false);
     expect(result.backfilled).toBeUndefined();
     expect(fake.materializeCalls).toHaveLength(0);
+  });
+});
+
+describe("agentInstructionRefreshService — blocks that state they do not apply to this agent", () => {
+  const SCOPED_SOURCE = `Worker prose.
+
+<!-- AgentDash: agent-api-auth -->
+## API auth
+- for everyone
+<!-- /AgentDash: agent-api-auth -->
+
+<!-- AgentDash: performance-manager-guidance -->
+### If you are the performance manager
+- only the performance manager
+<!-- /AgentDash: performance-manager-guidance -->
+
+<!-- AgentDash: agentdash-mk-workforce -->
+## AgentDash-MK: stewards
+- agentdash_mk only
+<!-- /AgentDash: agentdash-mk-workforce -->
+
+<!-- AgentDash: agentdash-mk-deliverables -->
+## AgentDash-MK: the weekly deliverable
+- agentdash_mk only
+<!-- /AgentDash: agentdash-mk-deliverables -->
+`;
+
+  async function refresh(fixture: Partial<AgentFixture>) {
+    const { db, queueAgent } = makeDb();
+    queueAgent({ id: AGENT_ID, companyId: COMPANY_ID, name: "Lena", role: "designer", status: "active", adapterConfig: {}, ...fixture });
+    const fake = makeFakeInstructions({ [AGENT_ID]: SCOPED_SOURCE });
+    const svc = agentInstructionRefreshService({ db: db as any, loadSource: async () => SCOPED_SOURCE, instructions: fake.instructions });
+    const result = await svc.refreshIfStale(AGENT_ID);
+    return { result, written: fake.bundles[AGENT_ID]! };
+  }
+
+  it("drops the AgentDash-MK blocks for an agent of a company that is not on agentdash_mk", async () => {
+    const { result, written } = await refresh({ productProfile: "default", performanceManagerAgentId: "someone-else" });
+    expect(result.blocksRemoved).toEqual(expect.arrayContaining(["agentdash-mk-workforce", "agentdash-mk-deliverables"]));
+    expect(written).not.toContain("AgentDash: agentdash-mk-");
+    expect(written).toContain("AgentDash: agent-api-auth");
+    expect(written).toContain("Worker prose.");
+  });
+
+  it("keeps the AgentDash-MK blocks in an agentdash_mk company", async () => {
+    const { written } = await refresh({ productProfile: "agentdash_mk", performanceManagerAgentId: "someone-else" });
+    expect(written).toContain("AgentDash: agentdash-mk-workforce");
+    expect(written).toContain("AgentDash: agentdash-mk-deliverables");
+  });
+
+  it("drops the performance-manager block unless the agent is (or may be) the effective performance manager", async () => {
+    // Someone else is designated.
+    expect((await refresh({ productProfile: "default", performanceManagerAgentId: "someone-else" })).written).not.toContain("performance-manager-guidance");
+    // This agent is designated.
+    expect((await refresh({ productProfile: "default", performanceManagerAgentId: AGENT_ID })).written).toContain("performance-manager-guidance");
+    // Nobody designated: a Chief of Staff may be the effective manager and keeps it; another role does not.
+    expect((await refresh({ productProfile: "default", performanceManagerAgentId: null, role: "chief_of_staff" })).written).toContain("performance-manager-guidance");
+    expect((await refresh({ productProfile: "default", performanceManagerAgentId: null, role: "designer" })).written).not.toContain("performance-manager-guidance");
+  });
+
+  it("drops nothing extra when the company facts are unknown (fail safe)", async () => {
+    const { result, written } = await refresh({});
+    expect(result.refreshed).toBe(false);
+    expect(written).toContain("agentdash-mk-workforce");
+    expect(written).toContain("performance-manager-guidance");
+  });
+
+  it("brings the blocks back when the company moves to agentdash_mk or the agent becomes the manager", async () => {
+    const first = await refresh({ productProfile: "default", performanceManagerAgentId: "someone-else" });
+    expect(first.written).not.toContain("agentdash-mk-workforce");
+    const { db, queueAgent } = makeDb();
+    queueAgent({ id: AGENT_ID, companyId: COMPANY_ID, name: "Lena", role: "designer", status: "active", adapterConfig: {}, productProfile: "agentdash_mk", performanceManagerAgentId: AGENT_ID });
+    const fake = makeFakeInstructions({ [AGENT_ID]: first.written });
+    const svc = agentInstructionRefreshService({ db: db as any, loadSource: async () => SCOPED_SOURCE, instructions: fake.instructions });
+    const again = await svc.refreshIfStale(AGENT_ID);
+    expect(again.blocksAdded).toEqual(expect.arrayContaining(["agentdash-mk-workforce", "agentdash-mk-deliverables", "performance-manager-guidance"]));
   });
 });

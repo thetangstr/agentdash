@@ -25,7 +25,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Db } from "@paperclipai/db";
-import { agents as agentsTable, fredRegistrations } from "@paperclipai/db";
+import { agents as agentsTable, companies as companiesTable, fredRegistrations } from "@paperclipai/db";
 import { loadFredInstructionsBundle } from "./fred-instructions.js";
 import { and, eq, ne } from "drizzle-orm";
 import { logActivity } from "./activity-log.js";
@@ -204,6 +204,40 @@ interface DiffResult {
  * reach steward-authored prose, which lives outside the markers, and it cannot
  * reach a block the source does not define.
  */
+/**
+ * AgentDash (context cost, 2026-12-01): generated blocks whose own text says
+ * they do not apply to this agent, dropped from its bundle automatically.
+ *
+ * Every agent's AGENTS.md carried every generated block, about 30K tokens, and
+ * an agent run re-sends it on each of its 11–18 model requests. Lena (Yarda
+ * Growth, codex_local) counted 5.2M tokens in a day that way. Only blocks that
+ * scope themselves are dropped, and only on facts known for certain:
+ *   - `agentdash-mk-*` ("`agentdash_mk` only. In other companies … nothing here
+ *     changes how you work") when the company's product profile is not
+ *     `agentdash_mk`;
+ *   - `performance-manager-guidance` ("Every other agent skips it") when the
+ *     agent cannot be the effective performance manager: another agent is
+ *     designated, or none is and the agent is not a Chief of Staff (the
+ *     fallback manager is the company's earliest Chief of Staff).
+ * Unknown facts drop nothing. A block comes back on the next refresh once it
+ * applies (the company moves to agentdash_mk, the agent is designated).
+ */
+export const MK_PROFILE_BLOCK_PREFIX = "agentdash-mk-";
+export const PERFORMANCE_MANAGER_BLOCK_SLUG = "performance-manager-guidance";
+
+export function inapplicableGeneratedBlocks(agent: Pick<AgentRow, "id" | "role" | "productProfile" | "performanceManagerAgentId">, sourceSlugs: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  const profileKnown = typeof agent.productProfile === "string";
+  const managerKnown = agent.performanceManagerAgentId !== undefined;
+  const cannotBeManager = managerKnown
+    && (agent.performanceManagerAgentId ? agent.performanceManagerAgentId !== agent.id : agent.role !== "chief_of_staff");
+  for (const slug of sourceSlugs) {
+    if (profileKnown && agent.productProfile !== "agentdash_mk" && slug.startsWith(MK_PROFILE_BLOCK_PREFIX)) out.add(slug);
+    if (slug === PERFORMANCE_MANAGER_BLOCK_SLUG && cannotBeManager) out.add(slug);
+  }
+  return out;
+}
+
 export function readSuppressedBlocks(adapterConfig: unknown): Set<string> {
   if (!adapterConfig || typeof adapterConfig !== "object" || Array.isArray(adapterConfig)) {
     return new Set();
@@ -331,6 +365,9 @@ type AgentRow = {
   status: string;
   adapterType: string;
   adapterConfig: unknown;
+  /** From the company row; undefined when unknown (then nothing is scoped away). */
+  productProfile?: string | null;
+  performanceManagerAgentId?: string | null;
 };
 
 export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps) {
@@ -365,8 +402,11 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
         status: agentsTable.status,
         adapterType: agentsTable.adapterType,
         adapterConfig: agentsTable.adapterConfig,
+        productProfile: companiesTable.productProfile,
+        performanceManagerAgentId: companiesTable.performanceManagerAgentId,
       })
       .from(agentsTable)
+      .leftJoin(companiesTable, eq(companiesTable.id, agentsTable.companyId))
       .where(eq(agentsTable.id, agentId))
       .limit(1);
     return (rows[0] as AgentRow | undefined) ?? null;
@@ -477,11 +517,14 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
     //
     // Skipped when this agent suppresses blocks: an identical bundle is exactly
     // the case where a newly-added suppression still has to be applied.
-    const suppressedForFastPath = readSuppressedBlocks(agent.adapterConfig);
-    const profileBlock = await operatingProfileAction(agent, suppressedForFastPath);
-    if (bundleContent === sourceContent && suppressedForFastPath.size === 0 && profileBlock.mode === "keep") return done(noop);
+    const suppressed = new Set([
+      ...readSuppressedBlocks(agent.adapterConfig),
+      ...inapplicableGeneratedBlocks(agent, parseBlocks(sourceContent).keys()),
+    ]);
+    const profileBlock = await operatingProfileAction(agent, suppressed);
+    if (bundleContent === sourceContent && suppressed.size === 0 && profileBlock.mode === "keep") return done(noop);
 
-    const diff = diffAndApply(sourceContent, bundleContent, readSuppressedBlocks(agent.adapterConfig), profileBlock);
+    const diff = diffAndApply(sourceContent, bundleContent, suppressed, profileBlock);
 
     if (diff.blocksRemoved.length > 0) {
       logger.info(
