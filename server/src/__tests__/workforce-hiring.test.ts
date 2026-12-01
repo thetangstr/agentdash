@@ -12,7 +12,7 @@ import { startEmbeddedPostgresTestDatabase } from './helpers/embedded-postgres.j
 import { agentRoutes } from '../routes/agents.js';
 import { onboardingV2Routes } from '../routes/onboarding-v2.js';
 import { workforceService } from '../services/workforce.js';
-import { agentInstructionRefreshService } from '../services/agent-instruction-refresh.js';
+import { agentInstructionRefreshService, CORE_INSTRUCTION_BLOCK_SLUGS } from '../services/agent-instruction-refresh.js';
 import { agentService } from '../services/agents.js';
 import { errorHandler } from '../middleware/index.js';
 const llm = vi.hoisted(() => vi.fn());
@@ -89,16 +89,18 @@ describe('workforce hiring entry points', () => {
     expect((await agentInstructionRefreshService({ db }).refreshIfStale(saved.id)).blocksUpdated).toContain('verify-before-asserting');
     const refreshed = await readFile(entryPath, 'utf8');
     const canonical = await readFile(new URL('../onboarding-assets/default/AGENTS.md', import.meta.url), 'utf8');
-    // The refresh drops generated blocks that say they do not apply to this
-    // agent (agentdash-mk-* outside agentdash_mk; performance-manager-guidance
-    // for an agent that cannot be the performance manager); the rest of the
-    // canonical bundle is preserved verbatim.
-    const scopedAway = /<!--\s*AgentDash:\s*(agentdash-mk-[\w-]+|performance-manager-guidance)[^>]*?-->[\s\S]*?<!--\s*\/AgentDash:\s*\1\s*-->/g;
-    expect(refreshed.replace(/\n{3,}/g, '\n\n')).toContain(canonical.replace(scopedAway, '').replace(/\n{3,}/g, '\n\n').trim());
-    expect(refreshed).not.toContain('<!-- AgentDash: agentdash-mk-workforce');
-    expect(refreshed).not.toContain('<!-- AgentDash: performance-manager-guidance');
+    // A codex_local worker receives bundled skills: its bundle keeps the core
+    // blocks verbatim and the pointer to the agentdash-platform skill, which
+    // serves every other block (scripts/generate-agentdash-platform-skill.mjs).
+    const blockRe = /<!--\s*AgentDash:\s*([\w-]+)[^>]*?-->[\s\S]*?<!--\s*\/AgentDash:\s*\1\s*-->/g;
+    for (const m of canonical.matchAll(blockRe)) {
+      if (CORE_INSTRUCTION_BLOCK_SLUGS.has(m[1]!)) expect(refreshed).toContain(m[0]);
+      else expect(refreshed).not.toContain(`<!-- AgentDash: ${m[1]}`);
+    }
+    expect(refreshed).toContain('## Execution Contract');
     for (const context of ['Ari', 'Writer', 'Draft campaign', 'Demand', 'Use the approved launch brief for small retailers.']) expect(refreshed).toContain(context);
-    expect(refreshed.match(/<!-- AgentDash: workforce-learning —/g)).toHaveLength(1);
+    // Served by the agentdash-platform skill, so not inline (and never duplicated).
+    expect(refreshed.match(/<!-- AgentDash: workforce-learning —/g)).toBeNull();
     for (const file of ['SOUL.md', 'TOOLS.md', 'HEARTBEAT.md']) {
       expect(await readFile(path.join(path.dirname(entryPath), file), 'utf8')).toBe(await readFile(new URL(`../onboarding-assets/default/${file}`, import.meta.url), 'utf8'));
     }

@@ -1,0 +1,3 @@
+<!-- AgentDash: agent-creation-authority — DO NOT REMOVE OR REORDER THIS BLOCK -->
+Agent creation and hiring authority does not permit creating CEO or Chief of Staff roles, or granting `permissions.canCreateAgents: true`. This applies to agent callers of both `POST /api/companies/:companyId/agents` and `/agent-hires`, including CEO callers. A 403 leaves no hire or approval; ask a board administrator to create the privileged agent and do not retry by changing routes or disguising the role. You may propose such a hire as a `hire_agent` approval (`POST /api/companies/:companyId/approvals`); only a company owner or admin can approve it, on any channel. Ordinary hires remain supported.
+<!-- /AgentDash: agent-creation-authority -->

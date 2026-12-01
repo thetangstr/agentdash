@@ -984,3 +984,62 @@ describe("agentInstructionRefreshService — blocks that state they do not apply
     expect(again.blocksAdded).toEqual(expect.arrayContaining(["agentdash-mk-workforce", "agentdash-mk-deliverables", "performance-manager-guidance"]));
   });
 });
+
+describe("agentInstructionRefreshService — platform rules served by the agentdash-platform skill", () => {
+  const SKILL_SOURCE = `Worker prose.
+
+<!-- AgentDash: agentdash-platform-skill -->
+## More platform rules: the \`agentdash-platform\` skill
+- Handing work to another agent → \`references/agent-handoffs.md\`
+<!-- /AgentDash: agentdash-platform-skill -->
+
+<!-- AgentDash: agent-api-auth -->
+## API auth
+<!-- /AgentDash: agent-api-auth -->
+
+<!-- AgentDash: verify-before-asserting -->
+## Do not state what you could not check
+<!-- /AgentDash: verify-before-asserting -->
+
+<!-- AgentDash: agent-handoffs -->
+## Handing work to another agent
+<!-- /AgentDash: agent-handoffs -->
+
+<!-- AgentDash: attachment-text -->
+## Reading files attached to an issue
+<!-- /AgentDash: attachment-text -->
+`;
+
+  async function refresh(adapterType: string, receives: boolean, bundle = SKILL_SOURCE) {
+    const { db, queueAgent } = makeDb();
+    queueAgent({ id: AGENT_ID, companyId: COMPANY_ID, name: "Lena", role: "designer", status: "active", adapterType, adapterConfig: {} });
+    const fake = makeFakeInstructions({ [AGENT_ID]: bundle });
+    const svc = agentInstructionRefreshService({
+      db: db as any, loadSource: async () => SKILL_SOURCE, instructions: fake.instructions,
+      receivesSkills: () => receives,
+    });
+    const result = await svc.refreshIfStale(AGENT_ID);
+    return { result, written: fake.bundles[AGENT_ID]! };
+  }
+
+  it("an agent whose adapter receives skills keeps the core blocks and the skill pointer, and reads the rest from the skill", async () => {
+    const { result, written } = await refresh("codex_local", true);
+    expect(result.blocksRemoved).toEqual(expect.arrayContaining(["agent-handoffs", "attachment-text"]));
+    for (const kept of ["agent-api-auth", "verify-before-asserting", "agentdash-platform-skill"]) expect(written).toContain(`AgentDash: ${kept}`);
+    expect(written).not.toContain("AgentDash: agent-handoffs");
+    expect(written).toContain("Worker prose.");
+  });
+
+  it("an agent whose adapter has no skills keeps every block inline and does not get the skill pointer", async () => {
+    const { result, written } = await refresh("http", false);
+    expect(result.blocksRemoved).toEqual(["agentdash-platform-skill"]);
+    for (const kept of ["agent-api-auth", "verify-before-asserting", "agent-handoffs", "attachment-text"]) expect(written).toContain(`AgentDash: ${kept}`);
+  });
+
+  it("moving an agent to an adapter without skills brings the rules back inline", async () => {
+    const first = await refresh("codex_local", true);
+    const back = await refresh("http", false, first.written);
+    expect(back.result.blocksAdded).toEqual(expect.arrayContaining(["agent-handoffs", "attachment-text"]));
+    expect(back.written).not.toContain("AgentDash: agentdash-platform-skill");
+  });
+});

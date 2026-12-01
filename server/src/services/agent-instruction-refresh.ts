@@ -30,7 +30,7 @@ import { loadFredInstructionsBundle } from "./fred-instructions.js";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { logActivity } from "./activity-log.js";
 import { agentInstructionsService } from "./agent-instructions.js";
-import { adapterSupportsInstructionsBundle } from "../adapters/instructions-bundle-support.js";
+import { adapterReceivesBundledSkills, adapterSupportsInstructionsBundle } from "../adapters/instructions-bundle-support.js";
 import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
@@ -76,6 +76,8 @@ export interface AgentInstructionRefreshDeps {
    * Production uses loadDefaultAgentInstructionsBundle.
    */
   loadDefaultBundle?: (role: string) => Promise<Record<string, string>>;
+  /** Whether the agent's adapter installs bundled skills. Production uses adapterReceivesBundledSkills. */
+  receivesSkills?: (adapterType: string) => boolean;
   /**
    * AgentDash: APM gate 2 — the agent's ACTIVE profile revision, the only
    * source of its `operating-profile` block. Production reads it through
@@ -238,6 +240,36 @@ export function inapplicableGeneratedBlocks(agent: Pick<AgentRow, "id" | "role" 
   return out;
 }
 
+/**
+ * AgentDash (context cost, 2026-12-01): the blocks every run needs, kept inline
+ * for every agent. Every other generated block is also published, verbatim, as
+ * a reference of the bundled `agentdash-platform` skill
+ * (scripts/generate-agentdash-platform-skill.mjs; keep its CORE list equal), so
+ * an agent whose adapter installs bundled skills reads it on demand instead of
+ * re-sending it on every model request, the way upstream moved its guidance
+ * into skills (#14948). An agent whose adapter has no skills keeps every block
+ * inline and drops only the pointer to the skill.
+ */
+export const PLATFORM_SKILL_INDEX_SLUG = "agentdash-platform-skill";
+export const CORE_INSTRUCTION_BLOCK_SLUGS: ReadonlySet<string> = new Set([
+  "agent-output-contract",
+  "verify-before-asserting",
+  "plain-language-summaries",
+  "goals-eval-hitl",
+  "agent-api-auth",
+  "run-log-secret-redaction",
+  OPERATING_PROFILE_BLOCK_SLUG,
+  PLATFORM_SKILL_INDEX_SLUG,
+]);
+
+export function skillServedBlocks(receivesSkills: boolean, sourceSlugs: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const slug of sourceSlugs) {
+    if (receivesSkills ? !CORE_INSTRUCTION_BLOCK_SLUGS.has(slug) : slug === PLATFORM_SKILL_INDEX_SLUG) out.add(slug);
+  }
+  return out;
+}
+
 export function readSuppressedBlocks(adapterConfig: unknown): Set<string> {
   if (!adapterConfig || typeof adapterConfig !== "object" || Array.isArray(adapterConfig)) {
     return new Set();
@@ -375,6 +407,7 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
   const loadSource = deps.loadSource ?? defaultSourceLoader;
   const instructions = deps.instructions ?? agentInstructionsService();
   const supportsBundle = deps.supportsBundle ?? adapterSupportsInstructionsBundle;
+  const receivesSkills = deps.receivesSkills ?? adapterReceivesBundledSkills;
   const loadDefaultBundle = deps.loadDefaultBundle
     ?? ((role: string) => loadDefaultAgentInstructionsBundle(resolveDefaultAgentInstructionsBundleRole(role)));
   const loadActiveProfileBlock = deps.loadActiveProfileBlock
@@ -517,9 +550,11 @@ export function agentInstructionRefreshService(deps: AgentInstructionRefreshDeps
     //
     // Skipped when this agent suppresses blocks: an identical bundle is exactly
     // the case where a newly-added suppression still has to be applied.
+    const sourceSlugs = [...parseBlocks(sourceContent).keys()];
     const suppressed = new Set([
       ...readSuppressedBlocks(agent.adapterConfig),
-      ...inapplicableGeneratedBlocks(agent, parseBlocks(sourceContent).keys()),
+      ...inapplicableGeneratedBlocks(agent, sourceSlugs),
+      ...skillServedBlocks(receivesSkills(agent.adapterType), sourceSlugs),
     ]);
     const profileBlock = await operatingProfileAction(agent, suppressed);
     if (bundleContent === sourceContent && suppressed.size === 0 && profileBlock.mode === "keep") return done(noop);
