@@ -14,6 +14,7 @@ export { agentMemory } from "./agent_memory.js";
 export { agentCorrections } from "./agent_corrections.js";
 export { humanChannelBindings } from "./human_channel_bindings.js";
 export { externalChannelEvents } from "./external_channel_events.js";
+export { externalJobWaits } from "./external_job_waits.js";
 export { channelCallbackTokens } from "./channel_callback_tokens.js";
 export { channelPairingChallenges } from "./channel_pairing_challenges.js";
 export { connectorSendExecutions } from "./connector_send_executions.js";

@@ -1132,6 +1132,34 @@ export async function startServer(): Promise<StartedServer> {
   }
 
   /**
+   * External job waits (YARA-19): read Launch Studio job receipts for waited-on
+   * projects and hand finished jobs back to the waiting assignee. Runs once at
+   * start (recovering a read or a wake a restart interrupted) and every
+   * `intervalSec`. Off unless AGENTDASH_LAUNCH_STUDIO_RECEIPTS is configured;
+   * pending wakes are still finished either way.
+   */
+  if (config.heartbeatSchedulerEnabled) {
+    const { parseLaunchStudioReceiptsConfig, pollLaunchStudioReceipts } = await import("./services/launch-studio-receipts.js");
+    const { externalJobWaitService } = await import("./services/external-job-waits.js");
+    const launchStudio = parseLaunchStudioReceiptsConfig(process.env.AGENTDASH_LAUNCH_STUDIO_RECEIPTS);
+    const externalJobWaits = externalJobWaitService(db as any, { heartbeat: heartbeatService(db as any, { pluginWorkerManager }) });
+    let polling = false;
+    const pollExternalJobs = () => {
+      if (polling) return;
+      polling = true;
+      const pass = launchStudio
+        ? pollLaunchStudioReceipts({ config: launchStudio, waits: externalJobWaits })
+        : externalJobWaits.dispatchPendingWakes();
+      void pass
+        .catch((err) => logger.warn({ err }, "external job wait poll failed"))
+        .finally(() => { polling = false; });
+    };
+    pollExternalJobs();
+    const externalJobHandle = setInterval(pollExternalJobs, (launchStudio?.intervalSec ?? 60) * 1000);
+    externalJobHandle.unref?.();
+  }
+
+  /**
    * Inbox email: a pointer-only email to a person when an agent's question or
    * an approval starts waiting on them, at most one per person per 15 minutes.
    * Every minute; the sweep is a no-op (logged once) unless
