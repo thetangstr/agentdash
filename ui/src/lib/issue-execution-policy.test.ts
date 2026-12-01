@@ -21,3 +21,19 @@ it("submits a valid reviewer update on HTTP and preserves IDs already assigned b
   });
   expect(validated.stages[1]).toEqual(existingPolicy.stages[0]);
 });
+
+it("accepts the first reviewer on an issue with no execution policy", () => {
+  vi.stubGlobal("crypto", {});
+  const agentId = "c86e7b34-c760-4298-85d9-bd145d9fe2bf";
+  const policy = buildExecutionPolicy({
+    existingPolicy: null,
+    reviewerValues: [`agent:${agentId}`],
+    approverValues: [],
+  });
+
+  expect(issueExecutionPolicySchema.parse(policy).stages).toEqual([{
+    type: "review",
+    approvalsNeeded: 1,
+    participants: [{ type: "agent", agentId, userId: null }],
+  }]);
+});
