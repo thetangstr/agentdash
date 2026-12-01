@@ -583,6 +583,29 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).toContain("You are waking as the active reviewer for this issue.");
   });
 
+  // YARA-4 (2026-11-30): a reviewer agent without the Paperclip skill guessed
+  // the call (a PATCH field that does not exist, then the board-only deliverable
+  // route) because the wake named the actions but not how to take them.
+  it("tells the active reviewer the exact update that approves or requests changes", () => {
+    const prompt = renderPaperclipWakePrompt({
+      reason: "execution_review_requested",
+      issue: { id: "issue-1", identifier: "YARA-4", title: "Proof point", status: "in_review" },
+      executionStage: {
+        wakeRole: "reviewer",
+        stageId: "stage-1",
+        stageType: "review",
+        currentParticipant: { type: "agent", agentId: "agent-1" },
+        returnAssignee: { type: "agent", agentId: "agent-2" },
+        allowedActions: ["approve", "request_changes"],
+      },
+      fallbackFetchNeeded: false,
+    });
+
+    expect(prompt).toContain('request_changes: PATCH /api/issues/issue-1 with {"status":"in_progress","comment":"…"}');
+    expect(prompt).toContain('approve: PATCH /api/issues/issue-1 with {"status":"done","comment":"…"}');
+    expect(prompt).toContain("POST /api/issues/issue-1/request-changes is a board user's deliverable action");
+  });
+
   it("includes continuation and child issue summaries in structured wake context", () => {
     const payload = {
       reason: "issue_children_completed",

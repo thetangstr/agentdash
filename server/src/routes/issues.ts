@@ -173,6 +173,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { environmentService } from "../services/environments.js";
 import {
   normalizeIssueExecutionPolicy,
+  parseIssueExecutionState,
 } from "../services/issue-execution-policy.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
@@ -3100,6 +3101,25 @@ export function issueRoutes(
     assertCompanyAccess(req, existing.companyId);
     await assertIssueIdVisible(db, req, existing.id, "Issue");
     if (req.actor.type !== "board" || req.actor.source === "assistant_grant" || getActorInfo(req).actorType !== "user") {
+      // The active participant of a pending review/approval stage already has
+      // the authority to send this issue back, through the stage decision. Tell
+      // it the supported call instead of "board user only" (YARA-4, 2026-11-30:
+      // the named reviewer read that 403 as having no authority and stopped).
+      // Nothing is changed here; every other caller (other agents, assistant
+      // grants) keeps the 403.
+      const stage = parseIssueExecutionState(existing.executionState);
+      const participant = stage?.status === "pending" ? stage.currentParticipant : null;
+      if (req.actor.type === "agent" && req.actor.agentId
+        && participant?.type === "agent" && participant.agentId === req.actor.agentId) {
+        res.status(409).json({
+          error: `You are the active ${stage?.currentStageType === "approval" ? "approver" : "reviewer"} on this issue. `
+            + "Record your decision on the review stage instead: PATCH the issue with a status of in_progress and a comment "
+            + "to request changes (it returns to the stored return assignee), or a status of done and a comment to approve.",
+          code: "use_execution_stage_decision",
+          howTo: { method: "PATCH", path: `/api/issues/${existing.id}`, body: { status: "in_progress", comment: "Changes requested: …" } },
+        });
+        return;
+      }
       res.status(403).json({ error: "Only a board user can request changes on a deliverable." });
       return;
     }
