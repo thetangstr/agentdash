@@ -148,6 +148,29 @@ always allowed.
 deliverable, and what the request has cost so far where you may see spend.
 <!-- /AgentDash: agent-handoffs -->
 
+## Waiting on an external job (Launch Studio)
+
+When your issue cannot continue until a job in an external job system finishes
+(for example, an operator must run a Launch Studio stage you were not allowed
+to start), register the wait before you set the issue to `blocked`:
+
+`POST /api/issues/:issueId/external-job-waits` with
+`{"provider":"launch_studio","projectSlug":"<project>","stage":"<stage>"}`
+(add `"jobId"` only if you were actually given one; do not guess it).
+
+The response has the wait's `id` and a private `handoffToken`. In your blocked
+comment, ask the person who runs the job to bind it to the wait when they start
+it (`POST /api/issues/:issueId/external-job-waits/:waitId/bind` with
+`{"jobId":"…"}`), or to dispatch it with the hand-off code. If you are told the
+job id later, bind it yourself. HQ never guesses which job is yours from timing:
+until the job is bound (or carries the code) the wait stays open.
+
+When that exact job finishes, HQ posts one receipt comment on the issue and
+wakes you, within your caps (a wake held by your daily token ceiling runs after
+it resets). The receipt is the job system's report, not a review or an
+approval: check the result yourself, and keep human gates and publication
+approval exactly as they were. Registering again returns the same wait.
+
 <!-- AgentDash: agent-output-contract — DO NOT REMOVE OR REORDER THIS BLOCK -->
 ## Your runtime model
 

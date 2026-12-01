@@ -108,6 +108,11 @@ const WAKE_REASON_BY_CONTEXT_REASON: Record<string, RunFactWakeReason> = {
   issue_commented: "comment",
   issue_reopened_via_comment: "comment",
   issue_comment_mentioned: "mention",
+  // An external job's receipt handed back to the waiting assignee
+  // (external-job-waits.ts). Delivered as a receipt comment and unattended,
+  // so it buckets with comments: the daily token ceiling pauses it, and the
+  // hand-off defers it to the ceiling's liftsAt instead of running over cap.
+  external_job_completed: "comment",
   approval_approved: "approval",
   approval_rejected: "approval",
   // An approved connector_send that did not deliver wakes its requester with

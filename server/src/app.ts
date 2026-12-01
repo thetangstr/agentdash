@@ -63,6 +63,8 @@ import { hubspotConnectorRoutes } from "./routes/hubspot-connector.js";
 // AgentDash-MK: SharePoint read through the acting person's Entra identity.
 import { sharepointConnectorRoutes } from "./routes/sharepoint-connector.js";
 import { bridgeRoutes } from "./routes/bridge.js";
+import { externalJobWaitRoutes } from "./routes/external-job-waits.js";
+import { parseLaunchStudioReceiptsConfig } from "./services/launch-studio-receipts.js";
 import { stewardWebhookRoutes } from "./routes/steward-webhooks.js";
 import { teamsConnectorRoutes } from "./routes/teams-connector.js";
 import { projectRoutes } from "./routes/projects.js";
@@ -534,6 +536,8 @@ export async function createApp(
     pluginWorkerManager: workerManager,
   }));
   api.use(issueTreeControlRoutes(db));
+  // AgentDash: an issue waits on an external job (Launch Studio) and is handed back when it finishes.
+  api.use(externalJobWaitRoutes(db, { launchStudio: parseLaunchStudioReceiptsConfig(process.env.AGENTDASH_LAUNCH_STUDIO_RECEIPTS) }));
   api.use(routineRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(environmentRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(executionWorkspaceRoutes(db));
