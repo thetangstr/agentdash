@@ -145,7 +145,10 @@ export async function readLaunchStudioReceipts(
   for (let page = 0; page < MAX_PAGES; page++) {
     const status = (await callLaunchStudioTool(config, "get_status",
       cursor ? { slug: projectSlug, receipts_before: cursor } : { slug: projectSlug }, fetchImpl)) as { jobReceipts?: unknown; nextReceiptCursor?: unknown };
-    const receipts = parseExternalJobReceipts(status?.jobReceipts);
+    // A Studio without job receipts (before thetangstr/video_maker#2) answers get_status without the field:
+    // say so on the waits instead of silently reading nothing.
+    if (!status || !Array.isArray(status.jobReceipts)) throw new StudioReceiptsUnavailable();
+    const receipts = parseExternalJobReceipts(status.jobReceipts);
     out.push(...receipts);
     const oldest = receipts.at(-1);
     const oldestLaunch = oldest ? externalJobLaunchedAt("launch_studio", oldest.id) : null;
@@ -155,11 +158,16 @@ export async function readLaunchStudioReceipts(
   return { receipts: out, truncated: true };
 }
 
+export class StudioReceiptsUnavailable extends Error {
+  constructor() { super("Launch Studio get_status returned no jobReceipts"); this.name = "StudioReceiptsUnavailable"; }
+}
+
 /** A fixed code for the wait's `lastPollError` (visible to company members); the raw error stays in the server log. */
 export function launchStudioPollErrorCode(err: unknown): string {
   const message = err instanceof Error ? err.message : "";
   const code = (err as { code?: unknown })?.code;
   if (code === "ENOENT" || code === "EACCES") return "bearer_unreadable";
+  if (err instanceof StudioReceiptsUnavailable) return "studio_receipts_unavailable";
   const http = /Launch Studio HTTP (\d{3})/.exec(message);
   if (http) return `studio_http_${http[1]}`;
   if ((err as { name?: unknown })?.name === "TimeoutError" || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/.test(message)) return "studio_unreachable";

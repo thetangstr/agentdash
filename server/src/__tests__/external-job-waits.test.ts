@@ -619,6 +619,24 @@ describeEmbeddedPostgres('external job waits: a Studio job finished by an operat
     expect(await waitRow(reg.json.wait.id)).toMatchObject({ status: 'waiting', jobId: null });
     expect(await newRuns(f)).toHaveLength(0);
   });
+
+  it('a Studio without job receipts is reported on the wait as studio_receipts_unavailable, and nothing is consumed', async () => {
+    const f = await fixture();
+    const reg = await register(f);
+    studio.projects.set(SLUG, [{ id: jobId(new Date(Date.now() + 60_000), 'revise', 'r0'), stage: 'revise', state: 'succeeded', endedAt: null, revision: '1234567' }]);
+    const noReceipts = async (url: string | URL | Request, init?: RequestInit) => {
+      const res = await fetch(url, init);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.method !== 'tools/call') return res;
+      const json = await res.json();
+      const data = JSON.parse(json.result.content[0].text);
+      delete data.jobReceipts; delete data.nextReceiptCursor;
+      json.result.content[0].text = JSON.stringify(data);
+      return new Response(JSON.stringify(json), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    await pollLaunchStudioReceipts({ config, waits: waits(), fetchImpl: noReceipts as typeof fetch });
+    expect(await waitRow(reg.json.wait.id)).toMatchObject({ status: 'waiting', lastPollError: 'studio_receipts_unavailable' });
+  });
 });
 
 describe('Launch Studio receipts configuration', () => {
