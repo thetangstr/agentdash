@@ -990,6 +990,15 @@ export function renderPaperclipWakePrompt(
         "Do not execute the task itself or continue executor work.",
         "Review the issue and choose one of the allowed actions above.",
         "If you request changes, the workflow routes back to the stored return assignee.",
+      );
+      // YARA-4 (2026-11-30): name the call, so an agent without the Paperclip
+      // skill does not guess at a field or the board-only deliverable route.
+      const issuePath = `/api/issues/${normalized.issue?.id ?? "{issueId}"}`;
+      lines.push(
+        "Record the decision with the issue update (a comment is required):",
+        `- request_changes: PATCH ${issuePath} with {"status":"in_progress","comment":"…"}`,
+        `- approve: PATCH ${issuePath} with {"status":"done","comment":"…"}`,
+        `POST ${issuePath}/request-changes is a board user's deliverable action; do not use it for this stage.`,
         "",
       );
     } else if (executionStage.wakeRole === "executor") {
